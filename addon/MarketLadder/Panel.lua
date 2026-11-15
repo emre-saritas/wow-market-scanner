@@ -668,7 +668,7 @@ local function Build(page)
             msg = string.format("%s %d / %d", ML.progress[1], ML.progress[2], ML.progress[3])
             prog = { ML.progress[2], ML.progress[3] }
         elseif ML.auto then
-            msg = string.format("Quick scan found cheaper listings - checking them live %d / %d", ML.auto.i, ML.auto.n)
+            msg = string.format(ML.auto.live and "Live: checking this page's rows %d / %d" or "Quick scan found cheaper listings - checking them live %d / %d", ML.auto.i, ML.auto.n)
             prog = { ML.auto.i, ML.auto.n }
         elseif ML.state == "failed" then
             msg, tok = (ML.status or "The scan failed.") .. (res and "  Showing the results from " .. Clock(res.ladder_at) .. "." or ""), "danger"
@@ -765,6 +765,7 @@ local function Build(page)
         local view = {}
         for i = (P.page - 1) * P.per + 1, math.min(#list, P.page * P.per) do view[#view + 1] = list[i] end
         local n = #view
+        P.view = view  -- (the rows on screen: MarketLadder.lua checks them live every 15 s)
         -- keep the picked item; else the first row
         if fresh then
             local keep = false

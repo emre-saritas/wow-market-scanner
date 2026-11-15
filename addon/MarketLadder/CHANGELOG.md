@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.19.0
+- Live tab: every 15 s only the rows on the page you see (about 5) are checked live, as a row click does, instead of a whole-house Quick scan in a loop. Far fewer searches, and each checked item gets its full price ladder, not only its lowest price. XE's Quick scan is back to its own button.
+
 ## 10.18.0
 - Clicking a row re-analyses only that item (the rest of the list is kept), so the click answers at once instead of running the whole analysis.
 - Live tab: while the auction house is open, XE's Quick scan runs again every 15 s (lowest prices only, no full scan) and the list is analysed after each one. It waits while a full scan, a live check or XE's Watch is searching, and stays off after you stop a scan yourself.

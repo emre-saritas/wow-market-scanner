@@ -654,15 +654,15 @@ end
 
 -- Quick scan's CHECK items, live-checked one at a time (the house answers one search at a time). Not on a client
 -- that XE found wants a click per search; the first unanswered one stops it: the rows stay to click.
--- ML.auto = { i, n } while it runs
+-- ML.auto = { i, n, live } while it runs (live: the 15 s check of the rows on screen, LiveCheck)
 local function NeedsClick()
     local A = XE()
     local ok, d = pcall(A and A.DB or error)
     return ok and type(d) == "table" and d.scanClick and true or false
 end
-function ML.AutoCheck(ids)
+function ML.AutoCheck(ids, live)
     if ML.auto or NeedsClick() then return end
-    ML.auto = { i = 0, n = #ids }
+    ML.auto = { i = 0, n = #ids, live = live }
     local function Next()
         local id = table.remove(ids, 1)
         if not id then ML.auto = nil; return Changed() end
@@ -673,6 +673,7 @@ function ML.AutoCheck(ids)
             if c.state == "searching" then return C_Timer.After(0.5, Wait) end
             if c.state == "failed" then
                 ML.auto = nil
+                if live then return Changed() end  -- (the next round tries again; no chat line every 15 s)
                 Say("the house did not answer an automatic search - click the CHECK rows to check them")
                 return Changed()
             end
@@ -760,17 +761,19 @@ local function Recheck(now)
     end)
 end
 
--- Live: XE's Quick scan (browse only: each item's lowest price, no full-scan ladder) started again every LIVE_EVERY s
--- while the house is open and idle; its OnScanDone re-analyses, so the tab stays current. Skipped while anything else
--- searches (a full scan, our live checks, XE's own scan or Watch), on a client that wants a click per search, and
--- after you stopped a scan yourself (your next Quick scan turns it back on).
+-- Live: every LIVE_EVERY s the rows on the tab's page (at most a page, ~5) are checked live one by one, as a row's
+-- click does: each answer replaces that item's ladder and re-analyses it alone (AnalyzeOne). A handful of searches,
+-- no whole-house scan. Only while the house is open and the tab shown, and nothing else searches (a full scan, XE's
+-- Quick scan or Watch, a check under way), not on a client that wants a click per search.
 local LIVE_EVERY = 15
-local function LiveScan()
-    local A = XE()
-    if not (A and A.open and A.ScanStart and A.ScanState and ML.result) then return end
-    if Busy() or ML.auto or NeedsClick() or (A.Dumping and A.Dumping()) or (A.deals and A.deals.watch) then return end
-    local st = A.ScanState()
-    if st == "idle" or st == "done" then A.ScanStart() end
+local function LiveCheck()
+    local A, P = XE(), ML.panel
+    if not (A and A.open and ML.result and P and P.view and #P.view > 0 and P.list and P.list:IsVisible()) then return end
+    if Busy() or ML.auto or (A.ScanActive and A.ScanActive()) or (A.Dumping and A.Dumping()) then return end
+    for _, c in pairs(ML.checks) do if c.state == "searching" then return end end
+    local ids = {}
+    for _, o in ipairs(P.view) do ids[#ids + 1] = o.id end
+    ML.AutoCheck(ids, true)
 end
 
 local function Hook(_, event)
@@ -788,7 +791,7 @@ local function Hook(_, event)
         ML.autoAfter = true
         Recheck(true)  -- (the player asked for it: at once, not after the background gap)
     end
-    if C_Timer.NewTicker then C_Timer.NewTicker(LIVE_EVERY, LiveScan) end
+    if C_Timer.NewTicker then C_Timer.NewTicker(LIVE_EVERY, LiveCheck) end
     local was = A.OnDumpDone
     A.OnDumpDone = function(ok, why, ...)
         if was then was(ok, why, ...) end
