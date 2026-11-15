@@ -428,10 +428,22 @@ end
 -- XE's hook: every completed full scan (ours or XE's own button) is read and analysed
 ------------------------------------------------------------------------
 -- Fletch Market's prices changed: the shown results are checked again (no new scan)
-local function Recheck() if ML.result and ML.state == "done" and not reading then ML.Analyze() end end
+-- After login / /reload: the last saved scan is analysed without a Refresh (no scan sent, the house need not be open)
+local function AutoAnalyze()
+    if ML.result or reading or ML.state ~= "idle" then return end
+    local key = Key()
+    if key and type(MarketLadderDB[key]) == "table" then ML.Analyze() end
+end
+
+local function Recheck()
+    if not ML.result then return AutoAnalyze() end
+    if ML.state == "done" and not reading then ML.Analyze() end
+end
 
 local function Hook(_, event)
     if event == "AUCTION_HOUSE_CLOSED" then return Recheck() end
+    -- (a moment after login: XE's realm key is known by then; Fletch's OnUpdate below tries again)
+    C_Timer.After(1, AutoAnalyze)
     local FM = rawget(_G, "FletchMarket")
     if type(FM) == "table" and FM.OnUpdate then pcall(FM.OnUpdate, Recheck) end
     local A = XE()

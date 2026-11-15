@@ -359,6 +359,17 @@ def test_fletch_sold24h_replaces_older_history_c24():
     assert {o.id: o.conf24 for o in rows(g.MarketLadder.result.list)} == {1: 300, 2: 300}
 
 
+def test_login_analyses_the_saved_scan_without_refresh():
+    text = history.render([make_detail(item_id=1)], KEY, "eu/2/114", NOW, NOW)
+    saved = 'MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 14, items = { [1] = "500:20:4;1000:50:10" } } }'
+    lua, g = client(history_text=text + "\n" + saved)
+    lua.eval("flush")()
+    r = g.MarketLadder.result
+    assert r and r.mode == "Full" and r.ladder_at == TS - 3600 and r.analysed == 1
+    assert not g.STARTED  # no scan was asked
+    assert rows(r.list)[0].decision != "BUY"  # an hour-old scan: competition unverified
+
+
 def test_refresh_live_only_and_gold_cap():
     lua, g = client(money=70_000)  # 7g on hand, 6g reserve -> 1g budget
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]})).result

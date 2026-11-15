@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.2.0
+- After login or /reload the Opportunities tab shows the last scan's results at once, no Refresh needed. Refresh at the auction house for current prices before buying.
+
 ## 10.1.0
 - 24h sales come from Fletch Market's newer auction snapshots when they are fresher than the bundled history, so demand stays current between releases.
 
