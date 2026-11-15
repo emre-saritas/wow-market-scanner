@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.7.0
+- XE's Quick scan updates the Opportunities tab when it finishes: an item whose lowest price is now above the full scan's cheap levels drops those levels (bought or cancelled) and is planned again; a cheaper new listing is shown as a risk note.
+- The scan line counts them: "live HH:MM: N pages, N prices, N quick".
+
 ## 10.6.0
 - A guild member's full scan now updates your Opportunities tab within minutes (Fletch Market 0.8): the best sellers' ladders come with it, so its items can be BUY without a scan of your own.
 - Item pages you open in XE Buy are told by Fletch Market itself now; the 1-second extra check is gone.

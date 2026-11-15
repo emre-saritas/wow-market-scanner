@@ -702,6 +702,38 @@ def test_v13_click_check_keeps_buy_with_a_fresh_stamp_and_a_partial_page_cut():
     assert rows(ml.panel.DetailLines(o)[1])[5][2].startswith("Live check")
 
 
+def quick_scan(lua, g, prices):
+    g.BROWSE = ltable(lua, [{"itemKey": {"itemID": i}, "minPrice": p, "totalQuantity": 1} for i, p in prices])
+    lua.execute("C_AuctionHouse.GetBrowseResults = function() return BROWSE end")
+    lua.eval("fire")("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    g.XEQoL.Auction.OnScanDone(g.NOW)
+    lua.eval("flush")()
+
+
+def test_quick_scan_drops_the_gone_cheap_levels():
+    lua, g, ml = check_client()
+    quick_scan(lua, g, [(1, 1200), (1, 1000)])  # two keys of item 1: the lowest stands
+    assert ml.browse[1].p == 1000 and ml.result.live.quick == 1 and ml.result.live.at == TS + 600
+    assert [(l.p, l.u) for l in rows(ml.live.ladders[1])] == [(500, 20), (1000, 50)]  # the saved scan is untouched
+    # the 500c units are gone: nothing under the reference price is left, no longer an opportunity
+    assert all(o.id != 1 or o.decision != "BUY" for o in rows(ml.result.list))
+
+
+def test_quick_scan_cheaper_listing_is_a_risk_note_and_older_browse_is_ignored():
+    lua, g, ml = check_client()
+    quick_scan(lua, g, [(1, 400)])
+    o = ml.result.top[1]
+    assert o.decision == "BUY" and o.max_buy == 500
+    assert any("listed at" in r and "Quick scan" in r for r in rows(o.risks))
+    # a click check after it is newer: the browse no longer applies
+    g.NOW = TS + 700
+    assert ml.Check(1)
+    g.SEARCH = ltable(lua, {"rows": [{"unitPrice": 500, "quantity": 20}, {"unitPrice": 1000, "quantity": 50}]})
+    lua.eval("fire")("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    lua.eval("flush")()
+    assert ml.result.live.quick == 0 and not any("Quick scan" in r for r in rows(ml.result.top[1].risks))
+
+
 def test_v13_click_check_without_answer_fails_and_keeps_the_scan():
     lua, g, ml = check_client()
     assert ml.Check(1)

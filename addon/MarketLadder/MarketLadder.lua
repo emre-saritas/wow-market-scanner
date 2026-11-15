@@ -281,6 +281,54 @@ local function FletchScan(key)
     return { at = at, ladders = ladders, names = {}, cut = cut, nown = {}, source = "Fletch" }
 end
 
+-- XE's Quick scan (browse searches, class by class) and any other browse: each item's lowest unit price now, no
+-- ladder. ML.browse[id] = { p, at }; within one scan the lowest over the item's keys (suffix variants).
+ML.browse = {}
+local function Browsed()
+    local AH = C_AuctionHouse
+    if not (type(AH) == "table" and AH.GetBrowseResults) then return end
+    local ok, list = pcall(AH.GetBrowseResults)
+    if not (ok and type(list) == "table") then return end
+    local A, now = XE(), time()
+    local since = (A and A.ScanStartedTime and A.ScanStartedTime()) or now
+    for _, e in ipairs(list) do
+        local key = type(e) == "table" and e.itemKey or nil
+        local id, p = type(key) == "table" and Num(key.itemID) or nil, Num(type(e) == "table" and e.minPrice or nil)
+        if id and p and p > 0 then
+            local b = ML.browse[id]
+            if not b or b.at < since or p < b.p then ML.browse[id] = { p = p, at = now } end
+        end
+    end
+end
+
+-- a browse newer than the item's ladder: its levels under the lowest price now are gone (bought or cancelled), the
+-- rest stand with the ladder's stamp. A lower price is a new listing of unknown units: a risk note only.
+-- shortcut: an item a complete Quick scan did not see is not treated as gone (a category scan sees only part)
+local function QuickTrim(it, ladAt)
+    local b = ML.browse[it.id]
+    if not (b and b.at > (it.at or ladAt or 0)) then return end
+    local function Keep(t)
+        local out = {}
+        for _, l in ipairs(t) do if l.p >= b.p then out[#out + 1] = l end end
+        return out, #out < #t
+    end
+    local gone, goneOwn
+    it.ladder, gone = Keep(it.ladder)
+    if it.own then it.own, goneOwn = Keep(it.own) end
+    it.quick = { p = b.p, at = b.at, gone = gone or goneOwn }
+end
+
+local function QuickNote(o, q)
+    local seen = string.format("Quick scan (%d min ago)", math.floor((time() - q.at) / 60))
+    if q.gone then
+        o.risks[#o.risks + 1] = string.format("%s: lowest is now %s - the full scan's cheaper levels are gone", seen, E.Money(q.p))
+    end
+    if o.lowest and q.p < o.lowest then
+        o.risks[#o.risks + 1] = string.format("%s: listed at %s since the full scan, below our cheapest buy %s", seen,
+            E.Money(q.p), E.Money(o.lowest))
+    end
+end
+
 ------------------------------------------------------------------------
 -- Analysis: the ladder through the engine, a slice a frame
 ------------------------------------------------------------------------
@@ -324,6 +372,7 @@ function ML.Analyze()
         end
     end
     if getLadder then for _, it in ipairs(items) do LiveLadder(getLadder, it, lad.at) end end
+    for _, it in ipairs(items) do QuickTrim(it, lad.at) end
     local opps, i = {}, 0
     local function Slice()
         if myGen ~= gen then return end
@@ -331,16 +380,22 @@ function ML.Analyze()
         while i < stop do
             i = i + 1
             local ok, o = pcall(E.Analyze, items[i], cfg, ctx)
-            if ok then o.live_from = items[i].from; FletchCheck(o, key, items[i].at or lad.at, now); opps[#opps + 1] = o end
+            if ok then
+                o.live_from = items[i].from
+                if items[i].quick then QuickNote(o, items[i].quick) end
+                FletchCheck(o, key, items[i].at or lad.at, now)
+                opps[#opps + 1] = o
+            end
         end
         ML.progress = { "Analysing", i, #items }
         Changed()
         if i < #items then return C_Timer.After(0, Slice) end
         local picked, others, spent = E.Allocate(items, opps, cfg, ctx)
         -- (what arrived after the full scan: guild/own item pages and Fletch prices, so the tab shows it is current)
-        local live = { pages = 0, prices = 0 }
+        local live = { pages = 0, prices = 0, quick = 0 }
         for _, it in ipairs(items) do
             if it.from then live.pages = live.pages + 1; live.at = math.max(live.at or 0, it.at) end
+            if it.quick then live.quick = live.quick + 1; live.at = math.max(live.at or 0, it.quick.at) end
         end
         for _, o in ipairs(opps) do
             if o.live_price_at then live.prices = live.prices + 1; live.at = math.max(live.at or 0, o.live_price_at) end
@@ -457,13 +512,16 @@ end
 
 -- (a page opened elsewhere, e.g. XE Buy: Fletch Market 0.8+ stores it as your live ladder and fires OnUpdate)
 local chk = CreateFrame("Frame")
-for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }) do
+for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED",
+        "AUCTION_HOUSE_BROWSE_RESULTS_UPDATED", "AUCTION_HOUSE_BROWSE_RESULTS_ADDED" }) do
     pcall(chk.RegisterEvent, chk, e)
 end
 chk:SetScript("OnEvent", function(_, event, arg)
     if event:find("^COMMODITY") then
         local id = Num(arg)
         if id then Answered(id, nil, "commodity") end
+    elseif event:find("^AUCTION_HOUSE_BROWSE") then
+        Browsed()
     elseif type(arg) == "table" and Num(arg.itemID) then
         Answered(arg.itemID, arg, "item")
     end
@@ -520,6 +578,12 @@ local function Hook(_, event)
     if type(FM) == "table" and FM.OnUpdate then pcall(FM.OnUpdate, Recheck) end
     local A = XE()
     if not (A and A.Key and A.dump) then return Say("XE_Economy not found: ladders are not recorded") end
+    -- (XE's Quick scan finished: its lowest prices are in ML.browse, the results are analysed again)
+    local wasScan = A.OnScanDone
+    A.OnScanDone = function(...)
+        if wasScan then wasScan(...) end
+        Recheck()
+    end
     local was = A.OnDumpDone
     A.OnDumpDone = function(ok, why, ...)
         if was then was(ok, why, ...) end

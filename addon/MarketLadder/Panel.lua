@@ -521,7 +521,7 @@ local function Build(page)
             local old = res.ladder_at and time() - res.ladder_at > 30 * 60
             local lv = res.live
             -- (newer than the scan: item pages replace ladders, Fletch prices only check them)
-            local liveTxt = (lv and lv.at) and Tok("good", string.format("  live %s: %d pages, %d prices", Clock(lv.at), lv.pages, lv.prices)) or ""
+            local liveTxt = (lv and lv.at) and Tok("good", string.format("  live %s: %d pages, %d prices, %d quick", Clock(lv.at), lv.pages, lv.prices, lv.quick or 0)) or ""
             fc.scan.val:SetText((res.source == "Fletch" and "Fletch " or "") .. Clock(res.ladder_at) .. "  " .. Tok(old and "warning" or "dim", Age(res.ladder_at)) .. liveTxt)
             fc.analysed.val:SetText(Num(res.analysed) .. Tok("dim", " items"))
             fc.gold.val:SetText(Gold(res.gold) .. Tok("dim", " / ") .. Gold(res.budget))
