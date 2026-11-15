@@ -125,6 +125,13 @@ def test_run_scan_end_to_end_with_mocked_api():
     o = report["theoretical"][0]
     assert o["rejections"] == ["unconfirmed"] and o["real_sales_ok"] is True and o["sources"] == "BW +SALES"
     assert report["stats"]["real_sales_available"] == report["stats"]["real_sales_checked"] >= 1
+    # unconfirmed is a hard blocker (the buy price cannot be checked in game), so this is no near miss
+    f = report["stats"]["funnel"]
+    assert f["hard_blocked"] == f["analysed"] and f["soft_only"] == 0 and report["near_misses"] == []
+    # QUICK FLIP is reported apart, with its own policy, and buys nothing the in-game ladder has not confirmed
+    qf = report["quick_flip"]
+    assert qf["policy"] == {"min_roi": 0.10, "min_liquidity": "HIGH", "max_conservative_loss": 0.0, "max_downtrend": 0.05}
+    assert qf["buy"] == [] and qf["rejected_any"]["unconfirmed"] >= 1
 
 
 def test_run_scan_marks_stale_source():

@@ -46,17 +46,21 @@ Tests (no network): `uv run pytest`
 3. **Buy plans** (V1.3 quantity optimisation): walk the price ladder cheapest-first within the per-item cap and
    try every full level plus the counts 1, 2, 3, 5, 10, 15, 20, 30, 50 … 5000 inside a level (whole stacks only).
    Each quantity gets its own cost, max buy price, remaining ladder, target, competing units, liquidity and scenarios.
-4. **Target price**: the highest undercut price (`next level − 1c`) not above the **reference price**
-   (min of the 72 h median lowest ask, Blackwater's 3-day usual price and the last 24 h's median lowest ask, so a
-   falling price is not resold at its older level; a rising one changes nothing) where
-   `competing units at/below target + our qty ≤ demand`. Historical prices alone never set the target.
+4. **Target price** (V1.4: searched together with the quantity): every quantity is tried against every relist price
+   above its buy price, i.e. an undercut (`level − 1c`) of each level left after our buy and the **reference price**
+   itself, which is the ceiling (min of the 72 h median lowest ask, Blackwater's 3-day usual price and the last 24 h's
+   median lowest ask, so a falling price is not resold at its older level; a rising one changes nothing). Each
+   (quantity, price) pair gets its own competing units, liquidity, sellable units and scenarios; demand is enforced
+   by coverage (step 5), not by a fixed fit. Historical prices alone never set the target.
    Competing = every unit left at or below the target after our purchase, including what remains of the level we
    buy from (e.g. 600 @ 49c, we buy 200 → 400 compete), units exactly at the target, and your own existing listings at
    or below it (in-game ladder only: never in the buy plan, counted once; JSON `liquidity_basis` splits other sellers
    / your listings). Only the 40 cheapest price levels are analysed: a target at or past the first level not analysed
-   makes competing a minimum (`>=N`, `ladder_truncated`, no BUY); below it the count is exact. So buying fewer units of a level does not make ours sell
-   sooner; when that target is not liquid enough, the plan is also tried at the highest lower undercut whose trusted
-   buyers cover the units ahead of ours (kept only if it still meets min ROI and min profit). When the ladder is older than `--ladder-max-age-hours` or
+   makes competing a minimum (`>=N`, `ladder_truncated`, no BUY); below it the count is exact. So buying fewer units
+   of a level does not make ours sell sooner; a lower price that leaves fewer units ahead of ours can. When no pair
+   exists, `no_plan_reason` says why: `no_margin` (the cheapest ask is at or above the reference), `over_item_cap` (one
+   stack of the cheapest listing costs more than the per-item cap), `thin_demand` (the demand share is under one stack)
+   or `no_price_room`. When the ladder is older than `--ladder-max-age-hours` or
    newer in-game data shows a different price or >10 % different listed units, competing is `UNKNOWN`.
 5. **Liquidity** (a class, not a probability): `coverage = trusted buyers / (competing + our qty + fresh supply)`.
    Trusted buyers = `confirmed_24h × haircut` (0.35 / 0.5 / 0.7), because Blackwater's sales are inferred.
@@ -68,11 +72,13 @@ Tests (no network): `uv run pytest`
    - optimistic: all demand incl. all "possible" sales, cap = higher reference price;
    - base: the target above, but only the coverage share (`floor(qty × min(1, coverage))`) sells in the window; the
      units left are held and valued at vendor price;
-   - conservative: undercut the cheapest remaining listing, sell only the coverage share, vendor the rest.
+   - conservative: undercut the cheapest remaining listing, sell only the coverage share, vendor the rest; with a
+     moderate downtrend (between the profile's limit and twice it) the price also falls by the trend once more.
 7. **Score** (0–1, weights configurable): liquidity (coverage + volume), stability (72 h volatility, 24 h vs prior 48 h
    trend), profit (half ROI, half absolute gold), competition, downside. `risk_score = 100 × (1 − score)`.
 8. **Decision**: BUY only if ROI ≥ min, net profit ≥ `--min-profit-silver`, liquidity class high enough, no strong
-   downtrend, conservative loss within limit, data fresh and complete, (Armor/Weapon/Recipe) enough sales, **and**
+   downtrend (over twice the profile's limit; a moderate one is priced into the conservative case, step 6),
+   conservative loss within limit, data fresh and complete, (Armor/Weapon/Recipe) enough sales, **and**
    the buy plan and competing units come from a fresh in-game ladder. Each failed rule is recorded in `rejections`.
    **Chosen plan**: among the plans that pass the quantity rules (liquidity, conservative loss, ROI, min profit), the
    one with the best cautious balance, base + conservative net (ties: more base net, then the smaller position), not
@@ -84,7 +90,13 @@ Tests (no network): `uv run pytest`
    re-planned smaller; max 2 items per class+subclass. Fewer than N BUYs is a valid answer.
 10. **Output groups**: *Executable* = BUYs confirmed by current data. *Theoretical* = items whose only failures are data
    checks (`price_mismatch`, `unconfirmed`, `ladder_unverified`, `stale_data`): the economics pass, but the cheap
-   buy cannot be confirmed now. The funnel shows how many items each rule rejected (any rule and first rule).
+   buy cannot be confirmed now. The funnel shows how many items each rule rejected (any rule and first rule), the
+   `no_plan` reasons, and how many items hit a **hard blocker** (`scan.HARD_REJECTIONS`: no plan, a buy price or
+   competing stock the current data cannot confirm, an unacceptable loss) versus only **soft risk factors** (ROI,
+   profit, liquidity, ...): those are the `near_misses` in the JSON.
+11. **QUICK FLIP** (reported apart, never the default): the same scan re-run with ROI ≥ 10 % instead of `--min-roi`,
+   but only HIGH liquidity, a downtrend limit of 5 % and no loss in the conservative case. The JSON `quick_flip`
+   section and a separate table list its BUYs, spend, expected and conservative net; the in-game panel does not use it.
 
 ## Hybrid data: in-game now, Blackwater history
 

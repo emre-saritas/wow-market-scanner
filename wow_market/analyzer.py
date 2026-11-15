@@ -19,7 +19,6 @@ QTY_STEPS = (1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 75
 # Quantity-dependent BUY rules (checked in _finish too), in the order the optimiser protects them.
 QTY_RULES = ("liquidity", "deposit_risk", "roi", "min_profit")
 
-
 class Decision(StrEnum):
     BUY = "BUY"
     WATCH = "WATCH"
@@ -50,6 +49,11 @@ PROFILES = {
     "balanced": RiskProfile(0.25, 0.4, 0.5, "MEDIUM", 0.10, 0.15),
     "aggressive": RiskProfile(0.5, 0.6, 0.7, "LOW", 0.20, 0.30),
 }
+# QUICK FLIP: an alternative reported next to the chosen profile, never the default. It accepts a lower ROI
+# (QUICK_FLIP_MIN_ROI instead of --min-roi) only where buyers cover twice the units ahead (HIGH), the price is
+# not falling and the conservative case does not lose (max_conservative_loss 0).
+QUICK_FLIP = RiskProfile(0.25, 0.4, 0.5, "HIGH", 0.05, 0.0)
+QUICK_FLIP_MIN_ROI = 0.10
 LIQUIDITY_RANK = {"NONE": 0, "LOW": 1, "MEDIUM": 2, "HIGH": 3}
 
 
@@ -127,6 +131,7 @@ class Opportunity:
     unverified: bool = False
     data_captured_at: datetime | None = None
     quantity_note: str = ""  # why this quantity was chosen over the others checked
+    no_plan_reason: str | None = None  # thin_demand | over_item_cap | no_margin | no_price_room (with "no_plan")
     quantity_options: list[dict] = field(default_factory=list)  # debug: chosen plan first, then the best others
     real_sales: dict | None = None  # Blackwater /shared (players' real sale prices)
     real_sales_ok: bool | None = None  # do real sales support the target price?
@@ -215,6 +220,31 @@ def pick_target(rest: list[LadderLevel], qty: int, demand: float, cap: int | Non
         if t > 0 and competing + qty <= demand:
             return t, competing
     return None, competing
+
+
+def target_prices(rest: list[LadderLevel], max_price: int, cap: int | None) -> list[int]:
+    """Relist prices worth checking for a buy whose dearest unit costs max_price, highest first: an undercut of
+    each level left after the buy and the reference price, all above max_price and at most the reference."""
+    cands = {lvl.price - 1 for lvl in rest}
+    if cap is not None:
+        cands = {c for c in cands if c <= cap} | {cap}
+    return sorted((c for c in cands if c > max_price), reverse=True)
+
+
+def _no_plan_reason(levels, cost_cap, qty_cap, demand, first_max, cap, share) -> tuple[str, str]:
+    """Why no (quantity, price) pair exists: one category and a sentence."""
+    if qty_cap < 1:
+        return "thin_demand", f"expected demand {demand:.1f} units in the window: {share:.0%} of it is under one unit"
+    if first_max is None:
+        stack = max(1, levels[0].units // max(1, levels[0].listings))
+        if cost_cap // levels[0].price < min(stack, levels[0].units):
+            return "over_item_cap", (f"one stack ({stack}) of the cheapest listing at {format_copper(levels[0].price)}"
+                                     f" costs more than the per-item cap {format_copper(cost_cap)}")
+        return "thin_demand", f"one stack ({stack}) is more than the {qty_cap} units demand allows"
+    if cap is not None and first_max >= cap:
+        return "no_margin", (f"cheapest ask {format_copper(first_max)} is at or above the reference price "
+                             f"{format_copper(cap)}: nothing to buy under what the market recently paid")
+    return "no_price_room", "no relist price above the buy price: the whole ladder would be bought and no reference caps it"
 
 
 def _window(series, end: datetime, hours: float):
@@ -354,7 +384,9 @@ def analyze(
     def coverage_at(t: int, competing: int, qty: int) -> float:
         return trusted / max(1.0, competing + qty + inflow_at(t))
 
-    def make_plan(qty, cost, max_price, rest, target, competing) -> _Plan:
+    falling = trend is not None and -2 * p.max_downtrend <= trend < -p.max_downtrend
+
+    def make_plan(qty, cost, max_price, rest, target, competing, t_opt) -> _Plan:
         inflow = inflow_at(target)
         coverage = coverage_at(target, competing, qty)
         fill = _clamp(coverage)
@@ -365,40 +397,35 @@ def analyze(
                        - round(deposits(qty) * (1 - fill)))
         base = Scenario(target, sold, base_profit, roi(base_profit, cost))
 
-        t_opt, _ = pick_target(rest, qty, demand_opt, cap_opt, own)
         t_opt = max(t_opt or target, target)
         opt_profit = net_after_cut(t_opt * qty, cfg.ah_fee) - cost
         optimistic = Scenario(t_opt, qty, opt_profit, roi(opt_profit, cost))
 
         t_cons = min(target, rest[0].price - 1) if rest else target
+        if falling:  # a moderate downtrend is a risk, not a verdict: the cautious case assumes it falls as much again
+            t_cons = math.floor(t_cons * (1 + trend))
         cons_profit = net_after_cut(t_cons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - cost
         conservative = Scenario(t_cons, sold, cons_profit, roi(cons_profit, cost))
         return _Plan(qty, cost, max_price, target, competing, fill, coverage, inflow, base, optimistic, conservative)
 
-    need = LIQUIDITY_RANK[p.min_liquidity]
+    # Quantity and target price are searched together: every quantity against every relist price above its buy
+    # price, i.e. an undercut of each level left after our buy, and the reference price itself (the ceiling).
+    # Each pair gets its own competing units, liquidity, sellable units and scenarios; the quantity rules and the
+    # base + conservative balance pick among them, so demand is enforced by coverage instead of a fixed fit.
     plans: list[_Plan] = []
+    first_max = None
     for qty, cost, max_price, rest in buy_plans(levels, cost_cap, qty_cap):
+        first_max = max_price if first_max is None else first_max
         if cap is not None and max_price >= cap:
             break  # buying at/above the reference price cannot be a flip
-        target, competing = pick_target(rest, qty, demand, cap, own)
-        if target is None:
-            continue
-        plans.append(make_plan(qty, cost, max_price, rest, target, competing))
-        # Units left at or below the target sell before ours whatever we buy, so a smaller quantity alone rarely
-        # changes liquidity. Also try the highest lower undercut whose trusted buyers cover the units ahead of ours,
-        # kept only when it still meets the ROI and profit minimums (a cheaper price that cannot pay is no option).
-        if LIQUIDITY_RANK[liquidity_class(round(plans[-1].coverage, 3), conf24)] >= need:
-            continue
-        for t in sorted({lvl.price - 1 for lvl in rest if max_price < lvl.price - 1 < target}, reverse=True):
+        t_opt, _ = pick_target(rest, qty, demand_opt, cap_opt, own)
+        for t in target_prices(rest, max_price, cap):
             comp = _units_at_or_below(rest, t) + _units_at_or_below(own, t)
-            if LIQUIDITY_RANK[liquidity_class(round(coverage_at(t, comp, qty), 3), conf24)] >= need:
-                alt = make_plan(qty, cost, max_price, rest, t, comp)
-                if alt.base.roi >= cfg.min_roi and alt.base.net_profit >= cfg.min_profit:
-                    plans.append(alt)
-                break
+            plans.append(make_plan(qty, cost, max_price, rest, t, comp, t_opt))
 
     if not plans:
-        o.risks.append("no quantity can be resold above cost within the holding window")
+        o.no_plan_reason, why = _no_plan_reason(levels, cost_cap, qty_cap, demand, first_max, cap, p.max_demand_share)
+        o.risks.append(why)
         return _finish(o, cfg)
 
     for pl in plans:
@@ -558,8 +585,11 @@ def _finish(o: Opportunity, cfg: ScanConfig, demand: float = 0.0, reject: str | 
         blockers.append(("min_profit", f"expected net {format_copper(o.net_profit)} below minimum {format_copper(cfg.min_profit)}"))
     if LIQUIDITY_RANK[o.liquidity] < LIQUIDITY_RANK[p.min_liquidity]:
         soft.append(("liquidity", f"liquidity {o.liquidity} (coverage {o.liquidity_coverage:.2f}x) below {p.min_liquidity}"))
-    if o.trend is not None and o.trend < -p.max_downtrend:
-        (blockers if o.trend < -2 * p.max_downtrend else soft).append(("trend", f"lowest ask trending down {o.trend:.0%}"))
+    if o.trend is not None and o.trend < -2 * p.max_downtrend:
+        blockers.append(("trend", f"lowest ask trending down {o.trend:.0%}"))
+    elif o.trend is not None and o.trend < -p.max_downtrend:
+        # priced into the conservative scenario (analyze), which the deposit_risk rule then judges
+        o.risks.append(f"lowest ask trending down {o.trend:.0%}: the conservative case assumes it falls as much again")
     if cons and cons.net_profit < -p.max_conservative_loss * o.cost:
         soft.append(("deposit_risk", f"conservative scenario (unsold units + lost deposits) loses {format_copper(-cons.net_profit)}"))
     if o.class_name in RARE_BUYER_CLASSES and (conf24 < 5 or (o.sales_7d_confirmed or 0) < 20):

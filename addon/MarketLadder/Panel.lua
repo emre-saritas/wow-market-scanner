@@ -51,6 +51,13 @@ local WHY = {
     correlated = "Similar item already selected", budget = "Does not fit the remaining budget",
     rank = "Ranked below the selected BUYs (top 5 limit)",
 }
+-- no_plan in plain words, by the engine's no_plan_reason
+local WHY_NO_PLAN = {
+    no_margin = "No margin: the cheapest listing is at or above what the market recently paid",
+    over_item_cap = "Cheapest stack costs more than Max per item",
+    thin_demand = "Too few sales to buy even one stack",
+    no_price_room = "No resale price above the buy price",
+}
 -- a WATCH row's next step; the first group with a category wins (a falling price outranks "buy fewer")
 local NEXT = {
     { { "roi", "min_profit", "no_plan" }, "Profit too thin for the risk: skip it." },
@@ -105,7 +112,9 @@ end
 function V.Reasons(o)
     local has, out = {}, {}
     for _, r in ipairs(o.rejections or {}) do has[r] = true end
-    for _, k in ipairs(ORDER) do if has[k] then out[#out + 1] = WHY[k] end end
+    for _, k in ipairs(ORDER) do
+        if has[k] then out[#out + 1] = k == "no_plan" and WHY_NO_PLAN[o.no_plan_reason or ""] or WHY[k] end
+    end
     return out
 end
 function V.Next(o)

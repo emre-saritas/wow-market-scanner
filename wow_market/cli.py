@@ -215,8 +215,19 @@ def render(report: dict, path: Path | None):
         f"{f['detail_errors']} fetch errors -> {f['analysed']} analysed -> {f['executable_buy']} executable BUY, "
         f"{f['theoretical']} theoretical, {f['watch']} WATCH, {f['avoid']} AVOID\n"
         f"  rejected by (any rule): {_counts(f['rejected_any'])}\n"
-        f"  rejected by (first rule): {_counts(f['rejected_primary'])}"
+        f"  rejected by (first rule): {_counts(f['rejected_primary'])}\n"
+        f"  no_plan because: {_counts(f.get('no_plan_reasons', {}))}\n"
+        f"  {f.get('hard_blocked', 0)} hard-blocked, {f.get('soft_only', 0)} failed only soft risk factors (near misses)"
     )
+    qf = report.get("quick_flip")
+    if qf:
+        pol = qf["policy"]
+        console.print(
+            f"[bold]QUICK FLIP[/] (alternative, not the default: ROI >= {pol['min_roi']:.0%}, liquidity "
+            f"{pol['min_liquidity']}, no conservative loss): {len(qf['buy'])} BUY, spend {_c(qf['planned_spend_copper'])}, "
+            f"expected net {_c(qf['expected_net_profit_copper'])}, conservative net {_c(qf['conservative_net_copper'])}"
+        )
+        _table("Quick flip opportunities", qf["buy"])
     console.print(
         f"Planned spend {_c(st['planned_spend_copper'])} | expected net {_c(st['expected_net_profit_copper'])}"
         + (f" | JSON: {path}" if path else "")

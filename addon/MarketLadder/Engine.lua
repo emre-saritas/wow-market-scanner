@@ -135,6 +135,16 @@ function E.PickTarget(rest, qty, demand, cap, own)
     return nil, competing
 end
 
+-- relist prices worth checking for a buy whose dearest unit costs max, highest first (analyzer.target_prices)
+function E.TargetPrices(rest, max, cap)
+    local seen, out = {}, {}
+    local function add(c) if c > max and not seen[c] then seen[c] = true; out[#out + 1] = c end end
+    for _, l in ipairs(rest) do if cap == nil or l.p - 1 <= cap then add(l.p - 1) end end
+    if cap ~= nil then add(cap) end
+    table.sort(out, function(a, b) return a > b end)
+    return out
+end
+
 function E.LiquidityClass(coverage, conf24)
     if coverage >= 2 and conf24 >= 100 then return "HIGH" end
     if coverage >= 1 and conf24 >= 20 then return "MEDIUM" end
@@ -194,8 +204,11 @@ local function Finish(o, cfg, demand, reject)
     if LIQ_RANK[o.liquidity] < LIQ_RANK[p.min_liquidity] then
         add(soft, "liquidity", string.format("liquidity %s (coverage %.2fx) below %s", o.liquidity, o.coverage, p.min_liquidity))
     end
-    if o.trend ~= nil and o.trend < -p.max_downtrend then
-        add(o.trend < -2 * p.max_downtrend and blockers or soft, "trend", "lowest ask trending down " .. Pct(o.trend))
+    if o.trend ~= nil and o.trend < -2 * p.max_downtrend then
+        add(blockers, "trend", "lowest ask trending down " .. Pct(o.trend))
+    elseif o.trend ~= nil and o.trend < -p.max_downtrend then
+        -- priced into the conservative scenario (Analyze), which the deposit_risk rule then judges
+        o.risks[#o.risks + 1] = "lowest ask trending down " .. Pct(o.trend) .. ": the conservative case assumes it falls as much again"
     end
     if cons and cons.net < -p.max_conservative_loss * o.cost then
         add(soft, "deposit_risk", "conservative scenario (unsold units + lost deposits) loses " .. Money(-cons.net))
@@ -281,6 +294,27 @@ local function QtyNote(best, top, plans, safe)
     local note = string.format("no plan of %s units passes the risk limits; %s comes closest (%s)", span, At(best), Why(best))
     if top == best then return note end
     return string.format("%s; %s would net most but fails %s", note, At(top), Why(top))
+end
+
+-- why no (quantity, price) pair exists -> category, sentence (analyzer._no_plan_reason)
+local function NoPlanReason(levels, costCap, qtyCap, demand, firstMax, cap, share)
+    if qtyCap < 1 then
+        return "thin_demand", string.format("expected demand %.1f units in the window: %.0f%% of it is under one unit", demand, share * 100)
+    end
+    if firstMax == nil then
+        local l = levels[1]
+        local stack = math.max(1, math.floor(l.u / math.max(1, l.n)))
+        if math.floor(costCap / l.p) < math.min(stack, l.u) then
+            return "over_item_cap", string.format("one stack (%d) of the cheapest listing at %s costs more than the per-item cap %s",
+                stack, Money(l.p), Money(costCap))
+        end
+        return "thin_demand", string.format("one stack (%d) is more than the %d units demand allows", stack, qtyCap)
+    end
+    if cap ~= nil and firstMax >= cap then
+        return "no_margin", string.format("cheapest ask %s is at or above the reference price %s: nothing to buy under what the market recently paid",
+            Money(firstMax), Money(cap))
+    end
+    return "no_price_room", "no relist price above the buy price: the whole ladder would be bought and no reference caps it"
 end
 
 -- Live-Only: no history, so no demand, no reference price and no sales evidence. What the ladder alone shows is the
@@ -426,7 +460,8 @@ function E.Analyze(it, cfg, ctx, maxCost)
         return netInflow * below / math.max(1, ladderUnits)
     end
     local function coverageAt(t, competing, qty) return trusted / math.max(1, competing + qty + inflowAt(t)) end
-    local function makePlan(pl, target, competing)
+    local falling = o.trend ~= nil and o.trend >= -2 * p.max_downtrend and o.trend < -p.max_downtrend
+    local function makePlan(pl, target, competing, tOpt)
         local rest = pl.rest
         local inflow = inflowAt(target)
         local coverage = coverageAt(target, competing, pl.qty)
@@ -436,10 +471,11 @@ function E.Analyze(it, cfg, ctx, maxCost)
         -- only the units trusted buyers cover sell in the window; the rest are held, valued at vendor price
         local baseNet = NetAfterCut(target * sold, cfg.ah_fee) + vendor * unsold - pl.cost
             - round(deposits(pl.qty) * (1 - fill))
-        local tOpt = E.PickTarget(rest, pl.qty, demandOpt, capOpt, own)
         tOpt = math.max(tOpt or target, target)
         local optNet = NetAfterCut(tOpt * pl.qty, cfg.ah_fee) - pl.cost
         local tCons = rest[1] and math.min(target, rest[1].p - 1) or target
+        -- a moderate downtrend is a risk, not a verdict: the cautious case assumes it falls as much again
+        if falling then tCons = math.floor(tCons * (1 + o.trend)) end
         local consNet = NetAfterCut(tCons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - pl.cost
         return {
             qty = pl.qty, cost = pl.cost, max = pl.max, target = target, competing = competing, fill = fill,
@@ -449,38 +485,21 @@ function E.Analyze(it, cfg, ctx, maxCost)
             conservative = { price = tCons, sold = sold, net = consNet, roi = Roi(consNet, pl.cost) },
         }
     end
-    local function liquid(cov) return LIQ_RANK[E.LiquidityClass(round(cov * 1000) / 1000, conf24)] >= LIQ_RANK[p.min_liquidity] end
 
-    local plans = {}
+    -- quantity and target price searched together (analyzer.analyze): every quantity against every relist price above
+    -- its buy price; coverage, the quantity rules and the base + conservative balance pick among the pairs
+    local plans, firstMax = {}, nil
     for _, pl in ipairs(E.BuyPlans(levels, costCap, qtyCap)) do
+        firstMax = firstMax or pl.max
         if cap ~= nil and pl.max >= cap then break end
         local rest = pl.rest
-        local target, competing = E.PickTarget(rest, pl.qty, demand, cap, own)
-        if target ~= nil then
-            local main = makePlan(pl, target, competing)
-            plans[#plans + 1] = main
-            -- units left at/below the target sell before ours whatever we buy: also try the highest lower undercut
-            -- whose trusted buyers cover the units ahead of ours, if it still meets the ROI and profit minimums
-            if not liquid(main.coverage) then
-                local seen, cands = {}, {}
-                for _, l in ipairs(rest) do
-                    local t = l.p - 1
-                    if t > pl.max and t < target and not seen[t] then seen[t] = true; cands[#cands + 1] = t end
-                end
-                table.sort(cands, function(x, y) return x > y end)
-                for _, t in ipairs(cands) do
-                    local comp = UnitsAtOrBelow(rest, t) + UnitsAtOrBelow(own, t)
-                    if liquid(coverageAt(t, comp, pl.qty)) then
-                        local alt = makePlan(pl, t, comp)
-                        if alt.base.roi >= cfg.min_roi and alt.base.net >= cfg.min_profit then plans[#plans + 1] = alt end
-                        break
-                    end
-                end
-            end
+        local tOpt = E.PickTarget(rest, pl.qty, demandOpt, capOpt, own)
+        for _, t in ipairs(E.TargetPrices(rest, pl.max, cap)) do
+            plans[#plans + 1] = makePlan(pl, t, UnitsAtOrBelow(rest, t) + UnitsAtOrBelow(own, t), tOpt)
         end
     end
     if #plans == 0 then
-        o.risks[#o.risks + 1] = "no quantity can be resold above cost within the holding window"
+        o.no_plan_reason, o.risks[#o.risks + 1] = NoPlanReason(levels, costCap, qtyCap, demand, firstMax, cap, p.max_demand_share)
         return done(nil)
     end
 

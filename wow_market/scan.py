@@ -1,11 +1,12 @@
 """Scan pipeline: fetch fresh candidates and details, analyse, allocate, build the JSON report."""
 
 import asyncio
-from dataclasses import asdict
+from collections import Counter
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
 from .allocator import allocate
-from .analyzer import Decision, ScanConfig, analyze
+from .analyzer import QUICK_FLIP, QUICK_FLIP_MIN_ROI, Decision, ScanConfig, analyze
 from .client import BASE_URL, BlackwaterClient, BlackwaterError
 from .ingame import InGameData
 from .models import ListEntry
@@ -19,6 +20,11 @@ REJECTION_ORDER = [
     "deposit_risk", "rare_buyer", "real_sales", "own_results", "no_history", "unconfirmed", "ladder_unverified", "ladder_truncated",
     "correlated", "budget", "rank",
 ]
+# Hard blockers: no buy plan at all, a buy price or competing stock the current data cannot confirm, or an
+# unacceptable loss (deposit_risk; trend only lands here when the drop is over twice the profile's limit).
+# Every other rejection is a soft risk factor; an item whose rejections are all soft is a near miss.
+HARD_REJECTIONS = {"no_ladder", "no_sales", "no_plan", "no_history", "price_mismatch", "unconfirmed", "ladder_unverified",
+                   "ladder_truncated", "stale_data", "deposit_risk", "trend"}
 
 
 async def resolve_market(client: BlackwaterClient, region: str, faction: str, realm: str) -> str:
@@ -136,10 +142,13 @@ async def run_scan(
         if own:
             await client.__aexit__(None, None, None)
 
-    picked, others = allocate(
-        details, cfg, now, market_url, top=top, source_time=source_time,
-        ingame=ingame, ingame_max_age_hours=ingame_max_age_hours, real_sales=real_sales, bw_error=bw_error,
-    )
+    def run(c: ScanConfig):
+        return allocate(details, c, now, market_url, top=top, source_time=source_time, ingame=ingame,
+                        ingame_max_age_hours=ingame_max_age_hours, real_sales=real_sales, bw_error=bw_error)
+
+    picked, others = run(cfg)
+    qf_cfg = replace(cfg, profile=QUICK_FLIP, min_roi=QUICK_FLIP_MIN_ROI)
+    qf_picked, qf_others = run(qf_cfg)
 
     age_h = (now - auctions_at).total_seconds() / 3600 if auctions_at else None
     analysed = picked + others
@@ -155,7 +164,11 @@ async def run_scan(
         "rejected_any": {c: n for c in REJECTION_ORDER if (n := sum(c in o.rejections for o in others))},
         "rejected_primary": {c: n for c in REJECTION_ORDER
                              if (n := sum(next((r for r in REJECTION_ORDER if r in o.rejections), None) == c for o in others))},
+        "no_plan_reasons": dict(Counter(o.no_plan_reason for o in others if o.no_plan_reason).most_common()),
+        "hard_blocked": sum(bool(HARD_REJECTIONS & set(o.rejections)) for o in others),
+        "soft_only": sum(bool(o.rejections) and not HARD_REJECTIONS & set(o.rejections) for o in others),
     }
+    near_miss = [o for o in others if o.rejections and not HARD_REJECTIONS & set(o.rejections)]
     ingame_section = (
         ingame.summary(now, ingame_max_age_hours) | {
             "model_vs_own": [
@@ -198,6 +211,20 @@ async def run_scan(
         "theoretical": [asdict(o) for o in theoretical[:top]],  # economics pass, data cannot confirm them now
         "watchlist": [asdict(o) for o in others if o.decision == "WATCH" and o not in theoretical][:10],
         "avoided_top": [asdict(o) for o in others if o.decision == "AVOID"][:5],
+        # passed every hard check, failed only soft risk factors (ROI, profit, liquidity, ...): ranked by rank_value
+        "near_misses": [asdict(o) for o in near_miss[:10]],
+        # QUICK FLIP, reported apart and never the default: lower ROI only with HIGH liquidity and no conservative loss
+        "quick_flip": {
+            "policy": {"min_roi": QUICK_FLIP_MIN_ROI, "min_liquidity": QUICK_FLIP.min_liquidity,
+                       "max_conservative_loss": QUICK_FLIP.max_conservative_loss, "max_downtrend": QUICK_FLIP.max_downtrend},
+            "buy": [asdict(o) for o in qf_picked],
+            "also_main_buy": sorted({o.item_id for o in qf_picked} & {o.item_id for o in picked}),
+            "planned_spend_copper": sum(o.cost for o in qf_picked),
+            "expected_net_profit_copper": sum(o.net_profit for o in qf_picked),
+            "conservative_net_copper": sum(o.scenarios["conservative"].net_profit for o in qf_picked),
+            "rejected_any": {c: n for c in REJECTION_ORDER if (n := sum(c in o.rejections for o in qf_others))},
+            "watch_top": [asdict(o) for o in qf_others if o.decision == "WATCH"][:5],
+        },
         "notes": [
             "Sales counts are Blackwater's inferred auction movements, not confirmed transactions.",
             "Liquidity is a class (HIGH/MEDIUM/LOW/NONE) from coverage = trusted buyers / units ahead of and including ours;"

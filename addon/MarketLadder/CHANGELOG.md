@@ -1,5 +1,10 @@
 # Changelog
 
+## 10.22.0
+- The resale price is now searched together with the quantity: every amount is tried against every undercut price up to the reference price, so a lower price that leaves fewer listings ahead of yours is found when it pays better.
+- A moderately falling price (10-20%) no longer blocks a buy by itself: the cautious profit assumes it falls as much again, and the item is only a buy if that still does not lose too much. A steep fall still blocks.
+- "No profitable resale price" now says why: no margin under what the market recently paid, the cheapest stack is over Max per item, or too few sales for even one stack.
+
 ## 10.21.0
 - Expected profit now counts only the units buyers are expected to take in 24 h; the rest are valued at vendor price instead of being counted as sold. Items where many units would sit unsold now show as AVOID instead of WATCH.
 - The quantity to buy is the one with the best balance of expected and cautious (conservative) profit, not simply the most expected gold, so a bigger position whose downside grows faster than its gain is no longer picked.
