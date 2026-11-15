@@ -9,7 +9,7 @@
 | A tab inside XE Auction | `XEQoL.Auction.RegisterTab{...}` (XE's extension point for other addons) | XE files untouched; without it a `/mladder` window |
 | Gold on hand | `GetMoney()` | budget = min(14 g, gold − 6 g reserve) |
 | Item facts for Live-Only | `C_Item.GetItemInfo` (vendor price, class, stack size) | nil until the client cached the item |
-| Blackwater history | **no HTTP in addons**; the PC writes `History.lua` into the addon folder (`export-history`), WoW loads it at login or `/reload` | history is as old as the file was at the last login; there is no live link between the PC and the game |
+| Blackwater history | **no HTTP in addons**; it rides in the Fletch package: every Fletch release carries a fresh `History.lua` (`scripts/publish_addon.py`), WoW loads it at login or `/reload` | history is as old as the file was at the last login; there is no live link between the PC and the game |
 
 Not used, by design: memory reading, packet capture, client changes, automatic buying or posting.
 
@@ -42,15 +42,19 @@ competing units (the CLI allows 2 h), the history ≤ 12 h old (the CLI 3 h; the
 
 ## Install
 
-1. Copy `addon/MarketLadder` to `C:\Program Files (x86)\World of Warcraft\_forever_\Interface\AddOns\` (replace the
-   old copy). It needs XE and XE_Economy enabled.
-2. `uv run python -m wow_market export-history` (writes `History.lua` into that folder). Copying the addon again
-   replaces it with the empty one: export again after copying.
-3. Optional, no clicks afterwards: refresh the history every hour (it is read at your next login):
+Players: install / update **Market Ladder** in Fletch, then `/reload`. Nothing else: the package carries the
+Blackwater history (needs XE and XE_Economy enabled).
 
-   ```bash
-   schtasks /Create /SC HOURLY /TN "WoW Market History" /TR "cmd /c cd /d C:\Users\emres\Desktop\personal\wow-market-scanner && uv run python -m wow_market export-history"
-   ```
+Releases (this PC): the repo's `History.lua` is an empty stub; `scripts/publish_addon.py` publishes the committed
+addon (`git archive HEAD`) with a fresh `History.lua` written into the package, and refuses when the export failed or
+has under 300 items. Versions: a **code release bumps MINOR** in the `.toc` and the post-commit hook publishes it
+(`--code`); every **data build bumps PATCH** of what is published. The Task Scheduler task
+"MarketLadder history publish" runs `scripts/publish-data.cmd` every 4 h (log: `publish.log`), so the history a
+player gets is at most ~4 h older than Blackwater's when they update (the panel calls it stale after 12 h). The PC must
+be on; whatever branch is checked out is what ships.
+
+Developing (a copy into AddOns by hand): the copy brings the empty stub, so run
+`uv run python -m wow_market export-history` (writes the installed folder's `History.lua`) and `/reload`.
 
 ## The panel (V1.1)
 

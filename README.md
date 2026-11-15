@@ -130,7 +130,9 @@ The same model runs inside the game: `addon/MarketLadder` adds an **Opportunitie
 **Refresh Opportunities** button runs XE's full scan, reads every buyout level and lists the top 5 flips on the live
 prices, with a click for the reasons. No terminal and no `/reload` in normal use; it never buys or posts.
 
-Blackwater history reaches the game through a file only (addons have no HTTP and read files at login or `/reload`):
+Blackwater history reaches the game through a file only (addons have no HTTP and read files at login or `/reload`).
+Players get it inside the Fletch package (`scripts/publish_addon.py`, every 4 h by a scheduled task; see
+`docs/ADDON.md`). For a hand-copied addon:
 
 ```bash
 uv run python -m wow_market export-history

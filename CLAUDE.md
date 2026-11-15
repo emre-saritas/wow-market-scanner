@@ -14,6 +14,7 @@ uv sync
 uv run python -m wow_market scan --capital 20 --risk balanced --hold-hours 24 --top 5   # live scan, ~800 requests, ~35 s
 uv run python -m wow_market scan --help
 uv run python -m wow_market export-history                 # Blackwater history -> installed addon's History.lua
+uv run python scripts/publish_addon.py --check             # Fletch release with fresh history, not published
 uv run pytest                                              # all tests, no network
 uv run pytest tests/test_analyzer.py::test_name            # single test
 uv run --with lupa pytest                                  # + tests/test_addon.py (Lua 5.1; skipped without lupa)
