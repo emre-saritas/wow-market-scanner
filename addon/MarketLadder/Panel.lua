@@ -183,7 +183,8 @@ local function Build(page)
                 c.target:SetText(Money(o.target))
                 c.net:SetText(Money(o.net))
                 c.roi:SetText(string.format("%.0f%%", o.roi * 100))
-                c.risk:SetText((o.risk_label or "?") .. "/" .. (o.data_confidence or "?"))
+                -- (short: "Medium/HIGH" does not fit the column)
+                c.risk:SetText(((o.risk_label or "?"):gsub("Medium", "Med")) .. "/" .. (o.data_confidence or "?"):gsub("MEDIUM", "MED"))
                 c.dec:SetText((DEC_COLOR[o.decision] or "") .. o.decision .. "|r")
                 b.sel:SetShown(P.selected == o.id)
                 if P.selected == o.id then sel = o end
@@ -219,6 +220,9 @@ local A = _G.XEQoL and XEQoL.Auction
 if A and A.RegisterTab then
     A.RegisterTab({ key = "opportunities", label = "Opportunities", dock = "Opps", after = "prices", builder = Build,
         tip = "Top 5 flips on the live auction house prices, risk-checked against Blackwater history." })
+    -- (other addons' tabs beside the house's - Auctionator's - can push XE's docked tabs off the frame: /mladder opens ours)
+    SLASH_MARKETLADDER1 = "/mladder"
+    SlashCmdList.MARKETLADDER = function() if A.Show then A.Show(false, "opportunities") end end
 else
     -- (an XE without tabs from other add-ons: a window of our own, /mladder)
     local f = CreateFrame("Frame", "MarketLadderFrame", UIParent, "BasicFrameTemplateWithInset")
