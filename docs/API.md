@@ -14,7 +14,9 @@ All prices are copper as decimals (`599.0000`); the app rounds them to int coppe
 | `GET /v1/markets/{key}/deals?days=3&discount=0&sold=1&sort=sold&limit=200` | candidates | **no pagination** (`offset`/`page` ignored), `limit` up to at least 200. `discount=0` → server min 1%. Meta: `total`, `auction_cut` (0.05), `baseline_at` |
 | `GET /v1/markets/{key}/items?sort=value&limit=200&offset=N` | candidates not filtered by discount | `offset` works, `total` ≈ all items. Sorts seen: `value`, `sold` |
 | `GET /v1/markets/{key}/items/{id}` | item detail | see below |
-| `GET /v1/markets/{key}/items/{id}/daily` | daily history | not used: hourly `series` in the item detail already covers ~7 days |
+| `GET /v1/markets/{key}/items/{id}/daily?days=29` | daily history | not used: same fields as `series`, by UTC day. Checked 2026-11-15 with `days=90`: only 8 days (data starts 2026-11-08), so the hourly `series` (~150 points, 7 days) already covers it |
+| `GET /v1/markets/{key}/items/{id}/shared` | real sale prices | players' shared ledger sales (anonymous): `available`, `days` (30), `sales`, `units`, `sellers`, `minimum_sellers` (3), `low/median/high_unit_copper`, `last_at`. `available=false` until 3 players share an item. Fetched only for non-AVOID candidates |
+| `GET /api/me`, `/api/alerts/item` | account-specific | not used (seen in the HAR, needs the site session) |
 | `GET /v1/markets/{key}/rises` | rising prices | not used |
 
 Item page on the site: `/m/{key}/item/{id}`.
