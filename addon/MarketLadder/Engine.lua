@@ -13,6 +13,9 @@ MarketLadderEngine = E
 local MAX_LEVELS = 40
 local RARE_BUYER = { Armor = true, Weapon = true, Recipe = true }
 local LIQ_RANK = { NONE = 0, LOW = 1, MEDIUM = 2, HIGH = 3 }
+-- quantities tried inside a ladder level besides its full depth (analyzer.QTY_STEPS), in whole stacks
+local QTY_STEPS = { 1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000 }
+local QTY_RULES = { "liquidity", "deposit_risk", "roi", "min_profit" }
 
 E.PROFILES = {
     conservative = { possible_weight = 0.0, max_demand_share = 0.25, sales_haircut = 0.35, min_liquidity = "HIGH", max_downtrend = 0.05, max_conservative_loss = 0.05 },
@@ -68,24 +71,34 @@ end
 local NetAfterCut = E.NetAfterCut
 local function Roi(profit, cost) return cost > 0 and profit / cost or 0 end
 
--- buying progressively deeper into the ladder: { qty, cost, max, rest } per depth; a partial level in whole stacks
+-- candidate quantities, cheapest units first: QTY_STEPS and every full level up to the caps -> { qty, cost, max, rest }
+-- (analyzer.buy_plans); a partial level in whole average-size stacks
 function E.BuyPlans(levels, costCap, qtyCap)
     local out, qty, cost = {}, 0, 0
     for i, l in ipairs(levels) do
         if l.p > 0 then
+            local stack = math.max(1, math.floor(l.u / math.max(1, l.n)))
             local can = math.min(l.u, qtyCap - qty, math.floor((costCap - cost) / l.p))
-            if can < l.u then
-                local stack = math.max(1, math.floor(l.u / math.max(1, l.n)))
-                can = can - can % stack
-            end
+            if can < l.u then can = can - can % stack end
             if can <= 0 then return out end
+            local parts, seen = {}, {}
+            for _, st in ipairs(QTY_STEPS) do
+                if st > qty and st < qty + can then
+                    local n = (st - qty) - (st - qty) % stack
+                    if n > 0 and not seen[n] then seen[n] = true; parts[#parts + 1] = n end
+                end
+            end
+            table.sort(parts)
+            parts[#parts + 1] = can
+            for _, n in ipairs(parts) do
+                local left = l.u - n
+                local rest = {}
+                if left > 0 then rest[1] = { p = l.p, u = left, n = 1 } end
+                for j = i + 1, #levels do rest[#rest + 1] = levels[j] end
+                out[#out + 1] = { qty = qty + n, cost = cost + n * l.p, max = l.p, rest = rest }
+            end
             qty, cost = qty + can, cost + can * l.p
-            local left = l.u - can
-            local rest = {}
-            if left > 0 then rest[1] = { p = l.p, u = left, n = 1 } end
-            for j = i + 1, #levels do rest[#rest + 1] = levels[j] end
-            out[#out + 1] = { qty = qty, cost = cost, max = l.p, rest = rest }
-            if left > 0 then return out end
+            if can < l.u then return out end
         end
     end
     return out
@@ -100,8 +113,15 @@ function E.DepositCost(units, vendor, stack, cfg)
     return full * per(stack) + (rest > 0 and per(rest) or 0)
 end
 
+local function UnitsAtOrBelow(levels, t)
+    local n = 0
+    for _, l in ipairs(levels or {}) do if l.p <= t then n = n + l.u end end
+    return n
+end
+
 -- the highest undercut whose competing units (at or below it) plus ours fit in demand -> target | nil, competing
-function E.PickTarget(rest, qty, demand, cap)
+-- competing = other sellers left after our buy + your existing listings (`own`: never bought, only sold against)
+function E.PickTarget(rest, qty, demand, cap, own)
     local seen, cands = {}, {}
     local function add(c) if not seen[c] then seen[c] = true; cands[#cands + 1] = c end end
     for _, l in ipairs(rest) do if cap == nil or l.p - 1 <= cap then add(l.p - 1) end end
@@ -109,8 +129,7 @@ function E.PickTarget(rest, qty, demand, cap)
     table.sort(cands, function(a, b) return a > b end)
     local competing = 0
     for _, t in ipairs(cands) do
-        competing = 0
-        for _, l in ipairs(rest) do if l.p <= t then competing = competing + l.u end end
+        competing = UnitsAtOrBelow(rest, t) + UnitsAtOrBelow(own, t)
         if t > 0 and competing + qty <= demand then return t, competing end
     end
     return nil, competing
@@ -122,12 +141,14 @@ function E.LiquidityClass(coverage, conf24)
     return conf24 > 0 and "LOW" or "NONE"
 end
 
-local function Levels(ladder)
+-- -> levels cheapest first (at most `max`), price of the first level dropped | nil
+local function Levels(ladder, max)
     local lv = {}
     for _, l in ipairs(ladder or {}) do if l.u > 0 then lv[#lv + 1] = l end end
     table.sort(lv, function(a, b) return a.p < b.p end)
-    for i = #lv, MAX_LEVELS + 1, -1 do lv[i] = nil end
-    return lv
+    local cut = max and lv[max + 1] and lv[max + 1].p or nil
+    for i = #lv, (max or #lv) + 1, -1 do lv[i] = nil end
+    return lv, cut
 end
 
 local function Reject(o, cat, msg)
@@ -182,6 +203,10 @@ local function Finish(o, cfg, demand, reject)
     if RARE_BUYER[o.class or ""] and (conf24 < 5 or (o.conf7 or 0) < 20) then
         add(soft, "rare_buyer", string.format("%s relies on rare buyers (only %d confirmed sales/24h)", o.class, conf24))
     end
+    if o.competing_complete == false then
+        add(soft, "ladder_truncated", string.format("competition incomplete: target is past the saved price ladder (cheapest %d levels), at least %d units compete",
+            MAX_LEVELS, o.competing))
+    end
     if o.unverified then add(soft, "stale_data", "unverified: stale or incomplete source data") end
     for _, t in ipairs({ blockers, soft }) do
         for _, b in ipairs(t) do o.rejections[#o.rejections + 1] = b[1]; o.risks[#o.risks + 1] = b[2] end
@@ -195,14 +220,64 @@ local function Finish(o, cfg, demand, reject)
         o.reasons[#o.reasons + 1] = string.format("buy %d at <= %s, relist at %s (reference %s)", o.quantity, Money(o.max_buy),
             Money(o.target), o.reference and Money(o.reference) or "n/a")
         local b = o.basis
-        o.reasons[#o.reasons + 1] = string.format("liquidity %s: %s trusted buyers (%s of %d inferred sales) vs %d listed at/below target + %d ours + ~%.0f fresh supply",
-            o.liquidity, tostring(b.trusted), Pct(p.sales_haircut), conf24, o.competing, o.quantity, b.inflow)
+        o.reasons[#o.reasons + 1] = string.format("liquidity %s: %s trusted buyers (%s of %d inferred sales) vs %d other sellers + %d your listings at/below target + %d ours + ~%.0f fresh supply",
+            o.liquidity, tostring(b.trusted), Pct(p.sales_haircut), conf24, o.competing - (o.competing_own or 0), o.competing_own or 0, o.quantity, b.inflow)
         if o.trend ~= nil and math.abs(o.trend) <= 0.05 then
             o.reasons[#o.reasons + 1] = string.format("price stable (trend %+.0f%%, volatility %.0f%%)", o.trend * 100, (o.volatility or 0) * 100)
         end
         if cons and cons.net >= 0 then o.reasons[#o.reasons + 1] = "conservative scenario still profitable" end
     end
     return o
+end
+
+-- the quantity-dependent BUY rules a plan fails, in QTY_RULES order (analyzer._qty_fails)
+local function QtyFails(pl, cfg)
+    local p, f = cfg.profile, {}
+    if LIQ_RANK[pl.liquidity] < LIQ_RANK[p.min_liquidity] then f[#f + 1] = "liquidity" end
+    if pl.conservative.net < -p.max_conservative_loss * pl.cost then f[#f + 1] = "deposit_risk" end
+    if pl.base.roi < cfg.min_roi then f[#f + 1] = "roi" end
+    if pl.base.net < cfg.min_profit then f[#f + 1] = "min_profit" end
+    return f
+end
+
+-- fewer failed rules, then failing the earlier rules less (liquidity first), then more expected gold
+local function CloserToSafe(a, b)
+    if #a.fails ~= #b.fails then return #a.fails < #b.fails end
+    local fa, fb = {}, {}
+    for _, c in ipairs(a.fails) do fa[c] = true end
+    for _, c in ipairs(b.fails) do fb[c] = true end
+    for _, c in ipairs(QTY_RULES) do
+        if (fa[c] or false) ~= (fb[c] or false) then return not fa[c] end
+    end
+    return a.base.net > b.base.net
+end
+
+local function Why(pl)
+    local w = {
+        liquidity = string.format("liquidity %s (%.2fx)", pl.liquidity, pl.coverage),
+        deposit_risk = "conservative loss " .. Money(-pl.conservative.net),
+        roi = "ROI " .. Pct(pl.base.roi),
+        min_profit = "net " .. Money(pl.base.net),
+    }
+    local out = {}
+    for _, c in ipairs(pl.fails) do out[#out + 1] = w[c] end
+    return table.concat(out, ", ")
+end
+
+local function At(pl) return pl.qty .. " units at " .. Money(pl.target) end
+
+-- why this quantity (analyzer._quantity_note, same text)
+local function QtyNote(best, top, plans, safe)
+    local span = #plans > 1 and (plans[1].qty .. "-" .. plans[#plans].qty) or tostring(plans[1].qty)
+    if safe then
+        local note = string.format("%s selected: most expected net (%s) of %d plans checked (%s units) within the liquidity, conservative-loss, ROI and profit limits",
+            At(best), Money(best.base.net), #plans, span)
+        if top == best then return note end
+        return string.format("%s rejected (%s); %s", At(top), Why(top), note)
+    end
+    local note = string.format("no plan of %s units passes the risk limits; %s comes closest (%s)", span, At(best), Why(best))
+    if top == best then return note end
+    return string.format("%s; %s would net most but fails %s", note, At(top), Why(top))
 end
 
 -- Live-Only: no history, so no demand, no reference price and no sales evidence. What the ladder alone shows is the
@@ -252,16 +327,23 @@ function E.Analyze(it, cfg, ctx, maxCost)
         id = it.id, name = it.name or ("item " .. it.id), class = it.class, subclass = it.subclass, decision = "AVOID",
         quantity = 0, cost = 0, competing = 0, competing_status = "CURRENT", net = 0, roi = 0, fill = 0, coverage = 0,
         liquidity = "NONE", rejections = {}, reasons = {}, risks = {}, missing = {}, scores = {}, score = 0,
-        vendor = it.vendor, sources = h and "XE ladder" or "XE only", ladder_at = ctx.ladder_at,
+        vendor = it.vendor, sources = h and "XE ladder" or "XE only", ladder_at = it.at or ctx.ladder_at,
     }
-    local levels = Levels(it.ladder)
+    -- only the cheapest MAX_LEVELS are analysed (and saved): competing is exact below the cut
+    local levels, cut = Levels(it.ladder, MAX_LEVELS)
+    if it.cut and (cut == nil or it.cut < cut) then cut = it.cut end
+    local own = it.own and Levels(it.own) or {}
+    if it.own == nil then o.missing[#o.missing + 1] = "your existing listings not tracked (MarketLadder older than V1.3): not in competition"
+    elseif (it.nown or 0) > 0 then
+        o.missing[#o.missing + 1] = string.format("own listings: %d auctions with an unreadable seller counted as other sellers", it.nown)
+    end
     o.lowest = levels[1] and levels[1].p or nil
     o.supply = 0
     for _, l in ipairs(levels) do o.supply = o.supply + l.u end
     if #levels == 0 then o.missing[#o.missing + 1] = "price ladder" end
 
     -- freshness: the ladder is the in-game full scan, the history what Blackwater had when it was exported
-    local stamp = ctx.ladder_at
+    local stamp = it.at or ctx.ladder_at  -- it.at: the item checked live after the scan (ML.Check)
     if stamp == nil or Hours(now - stamp) > cfg.ladder_max_age_hours then o.competing_status = "UNKNOWN" end
     if stamp == nil then
         o.missing[#o.missing + 1] = "data timestamp"; o.unverified = true
@@ -308,7 +390,7 @@ function E.Analyze(it, cfg, ctx, maxCost)
             Reject(o, "ladder_unverified", "competing units UNKNOWN: in-game ladder" .. at .. " is not current")
         end
         if o.unverified then o.data_confidence = "LOW"
-        elseif o.competing_status ~= "CURRENT" then o.data_confidence = "MEDIUM"
+        elseif o.competing_status ~= "CURRENT" or o.competing_complete == false then o.data_confidence = "MEDIUM"
         else o.data_confidence = "HIGH" end
         return o
     end
@@ -329,32 +411,62 @@ function E.Analyze(it, cfg, ctx, maxCost)
     local costCap = math.min(cfg.max_per_item, maxCost or cfg.max_per_item)
     local qtyCap = math.floor(demand * p.max_demand_share)
 
+    -- share of fresh supply expected at or below our price, using today's ladder as the price mix
+    local function inflowAt(t)
+        local below = 0
+        for _, l in ipairs(levels) do if l.p <= t then below = below + l.u end end
+        return netInflow * below / math.max(1, ladderUnits)
+    end
+    local function coverageAt(t, competing, qty) return trusted / math.max(1, competing + qty + inflowAt(t)) end
+    local function makePlan(pl, target, competing)
+        local rest = pl.rest
+        local inflow = inflowAt(target)
+        local coverage = coverageAt(target, competing, pl.qty)
+        local fill = clamp(coverage)
+        local unsold = pl.qty - math.floor(pl.qty * fill)
+        local baseNet = NetAfterCut(target * pl.qty, cfg.ah_fee) - pl.cost - round(deposits(pl.qty) * (1 - fill))
+        local tOpt = E.PickTarget(rest, pl.qty, demandOpt, capOpt, own)
+        tOpt = math.max(tOpt or target, target)
+        local optNet = NetAfterCut(tOpt * pl.qty, cfg.ah_fee) - pl.cost
+        local tCons = rest[1] and math.min(target, rest[1].p - 1) or target
+        local sold = pl.qty - unsold
+        local consNet = NetAfterCut(tCons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - pl.cost
+        return {
+            qty = pl.qty, cost = pl.cost, max = pl.max, target = target, competing = competing, fill = fill,
+            coverage = coverage, inflow = inflow,
+            base = { price = target, sold = pl.qty, net = baseNet, roi = Roi(baseNet, pl.cost) },
+            optimistic = { price = tOpt, sold = pl.qty, net = optNet, roi = Roi(optNet, pl.cost) },
+            conservative = { price = tCons, sold = sold, net = consNet, roi = Roi(consNet, pl.cost) },
+        }
+    end
+    local function liquid(cov) return LIQ_RANK[E.LiquidityClass(round(cov * 1000) / 1000, conf24)] >= LIQ_RANK[p.min_liquidity] end
+
     local plans = {}
     for _, pl in ipairs(E.BuyPlans(levels, costCap, qtyCap)) do
         if cap ~= nil and pl.max >= cap then break end
         local rest = pl.rest
-        local target, competing = E.PickTarget(rest, pl.qty, demand, cap)
+        local target, competing = E.PickTarget(rest, pl.qty, demand, cap, own)
         if target ~= nil then
-            local below = 0
-            for _, l in ipairs(levels) do if l.p <= target then below = below + l.u end end
-            local inflow = netInflow * below / math.max(1, ladderUnits)
-            local coverage = trusted / math.max(1, competing + pl.qty + inflow)
-            local fill = clamp(coverage)
-            local unsold = pl.qty - math.floor(pl.qty * fill)
-            local baseNet = NetAfterCut(target * pl.qty, cfg.ah_fee) - pl.cost - round(deposits(pl.qty) * (1 - fill))
-            local tOpt = E.PickTarget(rest, pl.qty, demandOpt, capOpt)
-            tOpt = math.max(tOpt or target, target)
-            local optNet = NetAfterCut(tOpt * pl.qty, cfg.ah_fee) - pl.cost
-            local tCons = rest[1] and math.min(target, rest[1].p - 1) or target
-            local sold = pl.qty - unsold
-            local consNet = NetAfterCut(tCons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - pl.cost
-            plans[#plans + 1] = {
-                qty = pl.qty, cost = pl.cost, max = pl.max, target = target, competing = competing, fill = fill,
-                coverage = coverage, inflow = inflow,
-                base = { price = target, sold = pl.qty, net = baseNet, roi = Roi(baseNet, pl.cost) },
-                optimistic = { price = tOpt, sold = pl.qty, net = optNet, roi = Roi(optNet, pl.cost) },
-                conservative = { price = tCons, sold = sold, net = consNet, roi = Roi(consNet, pl.cost) },
-            }
+            local main = makePlan(pl, target, competing)
+            plans[#plans + 1] = main
+            -- units left at/below the target sell before ours whatever we buy: also try the highest lower undercut
+            -- whose trusted buyers cover the units ahead of ours, if it still meets the ROI and profit minimums
+            if not liquid(main.coverage) then
+                local seen, cands = {}, {}
+                for _, l in ipairs(rest) do
+                    local t = l.p - 1
+                    if t > pl.max and t < target and not seen[t] then seen[t] = true; cands[#cands + 1] = t end
+                end
+                table.sort(cands, function(x, y) return x > y end)
+                for _, t in ipairs(cands) do
+                    local comp = UnitsAtOrBelow(rest, t) + UnitsAtOrBelow(own, t)
+                    if liquid(coverageAt(t, comp, pl.qty)) then
+                        local alt = makePlan(pl, t, comp)
+                        if alt.base.roi >= cfg.min_roi and alt.base.net >= cfg.min_profit then plans[#plans + 1] = alt end
+                        break
+                    end
+                end
+            end
         end
     end
     if #plans == 0 then
@@ -362,17 +474,25 @@ function E.Analyze(it, cfg, ctx, maxCost)
         return done(nil)
     end
 
-    local best
-    for _, pass in ipairs({ true, false }) do
-        for _, pl in ipairs(plans) do
-            local good = pl.base.roi >= cfg.min_roi and pl.base.net >= cfg.min_profit
-                and LIQ_RANK[E.LiquidityClass(pl.coverage, conf24)] >= LIQ_RANK[p.min_liquidity]
-            -- first plan wins ties, as Python's max()
-            if (not pass or good) and (not best or pl.base.net > best.base.net) then best = pl end
-        end
-        if best then break end
+    -- most expected gold among the quantities that pass every quantity rule; none does: the one closest to passing
+    -- (fewest failed rules, liquidity first). The first plan wins ties, as Python's max()/min() (analyzer.analyze).
+    local best, top, anySafe = nil, nil, false
+    for _, pl in ipairs(plans) do
+        pl.liquidity = E.LiquidityClass(round(pl.coverage * 1000) / 1000, conf24)
+        pl.fails = QtyFails(pl, cfg)
+        if #pl.fails == 0 then anySafe = true end
+        if not top or pl.base.net > top.base.net then top = pl end
     end
+    for _, pl in ipairs(plans) do
+        if anySafe then
+            if #pl.fails == 0 and (not best or pl.base.net > best.base.net) then best = pl end
+        elseif not best or CloserToSafe(pl, best) then best = pl end
+    end
+    o.qty_note = QtyNote(best, top, plans, anySafe)
     o.quantity, o.cost, o.max_buy, o.target, o.competing = best.qty, best.cost, best.max, best.target, best.competing
+    o.competing_own = UnitsAtOrBelow(own, best.target)
+    o.competing_complete = cut == nil or best.target < cut
+    o.own_tracked = it.own ~= nil
     o.net, o.roi, o.fill = best.base.net, best.base.roi, best.fill
     o.scenarios = { optimistic = best.optimistic, base = best.base, conservative = best.conservative }
     o.coverage = round(best.coverage * 1000) / 1000

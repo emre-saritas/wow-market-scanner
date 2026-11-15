@@ -5,7 +5,7 @@
 | Need | How | Limit |
 |---|---|---|
 | Scan the house on a click | XE's own full scan, `XEQoL.Auction.DumpStart()` (`C_AuctionHouse.ReplicateItems`), called inside the button click | the house allows **one full scan per 15 min** per character; between scans Refresh re-analyses the last scan and says when the next is allowed |
-| Every buyout level | `C_AuctionHouse.GetReplicateItemInfo(i)` after XE's `OnDumpDone` callback (the same list XE read; no extra query) | own auctions are left out; 40 levels per item kept |
+| Every buyout level | `C_AuctionHouse.GetReplicateItemInfo(i)` after XE's `OnDumpDone` callback (the same list XE read; no extra query) | own auctions kept apart (`own`, sold against, never bought); the 40 cheapest levels per item kept, `cut` = first price not kept; `nown` = auctions with an unreadable seller (counted as other sellers) |
 | A tab inside XE Auction | `XEQoL.Auction.RegisterTab{...}` (XE's extension point for other addons) | XE files untouched; without it a `/mladder` window |
 | Gold on hand | `GetMoney()` | budget = min(14 g, gold − 6 g reserve) |
 | Item facts for Live-Only | `C_Item.GetItemInfo` (vendor price, class, stack size) | nil until the client cached the item |
@@ -18,7 +18,7 @@ Not used, by design: memory reading, packet capture, client changes, automatic b
 ```
 Refresh click -> XE DumpStart (ReplicateItems) -> XE reads, records, calls OnDumpDone
               -> MarketLadder re-reads the replicate list (4000 rows a frame) -> ladders in memory + MarketLadderDB
-              -> Engine.lua (150 items a frame) with History.lua -> Allocate -> top 5 in the tab
+              -> Engine.lua (50 items a frame) with History.lua -> Allocate -> top 5 in the tab
 PC (any time): uv run python -m wow_market export-history -> AddOns/MarketLadder/History.lua (read at next login)
 ```
 
@@ -52,20 +52,38 @@ competing units (the CLI allows 2 h), the history ≤ 12 h old (the CLI 3 h; the
    schtasks /Create /SC HOURLY /TN "WoW Market History" /TR "cmd /c cd /d C:\Users\emres\Desktop\personal\wow-market-scanner && uv run python -m wow_market export-history"
    ```
 
+## The panel (V1.1)
+
+Drawn with XE's own UI kit (`XEQoL.UI`: theme colours, `Caps` / `Row` / `Scroll`, money text), on an opaque face so
+nothing behind it shows through. It only shows what the engine decided; it computes no decision.
+
+| Part | What it shows |
+|---|---|
+| Market status | realm (`EU Horde | Normal PvE`), last scan + age, Blackwater history + age, analysed items, gold / budget, BUY count; **Refresh Opportunities** (Ready → Scanning... → Analysing... → back), a progress bar while it runs, one message line (AH closed, no scan yet, failed, 15-min wait, Live-Only, incomplete or old results). During a refresh the previous results stay, marked with their time. |
+| Opportunities | top 5 (Show more: up to 30, scrolled): icon + name in quality colour, Buy, Qty, **Cost** (the engine's total), Target, Net profit (green / red), ROI, **Comp.** (other players' units at/below target from the live scan; `UNKNOWN`, never 0, when the scan is too old), **Risk** and **Conf.** as two columns (`UNKNOWN` when missing), Decision. Narrow (XE's own ~510 window, below 730): Buy, Target and ROI move to the detail so the name stays readable. Hover **Decision**: the engine's rule categories in importance order (`scan.py` REJECTION_ORDER) and its own risk lines. Hover a name: the game's item tooltip; shift-click links. No BUY: "No safe opportunities right now." and the WATCH rows under it. |
+| Detail | the item link; the verdict line on top (`WATCH - Profit potential exists, but net ROI below minimum.`), built from the engine's categories; **Trade plan** (unit buy price, quantity, total cost, target, net, net ROI) and **Market analysis** (current supply, remaining after purchase, competition at/below target split into other sellers / your existing listings (`>= N` when the target is past the cut ladder: `ladder_truncated`, no BUY), supply data source and age, estimated 24 h activity as "hi-conf / possible", 72 h trend, liquidity, data confidence); then `Quantity:` (why this quantity and price were chosen over the other plans checked), the engine's + reasons, - risks, ? missing. Blackwater's "confirmed" is shown as "higher-confidence inferred" with a tooltip: it is inferred from listing movements, not transactions. A cut ladder shows supply as `>= N`. **Show in XE Buy** opens XE Buy searched for the item. Clicking a row also **checks the item live** (`ML.Check`: one `C_AuctionHouse.SendSearchQuery` from the click, as XE Buy does, sent once more after 3 s, given up after 10 s): its ladder (yours apart; a partial first page = cut past its dearest price) replaces the scan's in memory with its own stamp, everything is analysed again and Supply data says `Live check HH:MM`. Not saved to the file. If the item is no longer BUY/WATCH it stays selected and says so. |
+
+The selection survives a refresh when the item is still listed. Progress ticks redraw only the status part; the
+table is redrawn when a new result arrives, the view changes or an item's icon arrives from the server.
+
 ## In-game test steps
 
-1. Log in (history is loaded now). Open the Auction House → XE tabs → **Opps**.
-   Expect: "No analysis yet" and `History: Blackwater HH:MM (...), N items`.
-2. Press **Refresh Opportunities**. Expect: "Full scan: waiting for the house N s" → "Reading the full scan x / y" →
-   "Analysing x / y" → a list of up to 5 rows, `Mode: Full`, last scan time, gold and budget.
-3. Click each row: the detail shows buy ≤ / qty / target, net and ROI, competing units, Blackwater sales (inferred),
-   scenarios, + reasons, − risks, ? missing.
-4. Check one BUY in the game's Buy tab: the cheapest price must be ≤ "Buy <=" and the listed units must match. Buying
-   is your click; the addon does nothing.
-5. Press Refresh again within 15 minutes: expect the yellow "next in N min" note and the same scan re-analysed.
-6. Close the house during "Reading": expect "scan incomplete, last results kept".
-7. Live-Only: rename `History.lua`, `/reload`, Refresh: expect `Mode: Live-Only`, no BUY, "missing: Blackwater history".
-8. `/reload` and run the CLI scan: `MarketLadder.lua` still feeds `uv run python -m wow_market scan` as before.
+1. Log in, open the Auction House → **Opportunities** (the toolbar switch, the Opps tab or `/mladder`).
+   Expect: the realm line, `none yet` for the scan, the history time, your gold, "No scan yet".
+2. Press **Refresh Opportunities**. Expect the button to read Scanning... then Analysing..., a thin progress bar, and
+   then up to 5 rows with icons and quality colours; the facts line filled in.
+3. Hover a row: the game's item tooltip. Shift-click: the link in chat. Click: the detail (trade plan, market
+   analysis, verdict, reasons). Check that no text overlaps at your UI Scale; try another scale and `/reload`.
+4. **Show in XE Buy**: XE Buy opens with the item in its search box. Compare its cheapest price with "Max buy price".
+5. Refresh again within 15 minutes: the yellow "next in N min" line, the same scan re-analysed, your row still picked.
+6. Close the house: the "Auction house closed" line, the last results stay. Close it during "Reading": "scan
+   incomplete", last results kept.
+7. Live-Only: rename `History.lua`, `/reload`, Refresh: the Live-Only line, "No safe opportunities right now." and
+   WATCH rows marked `live-only`.
+8. Hover **Decision** on a WATCH row: the reasons, the main one first. Hover the Comp., Risk and Conf. captions.
+9. Narrow vs wide: in XE's own window Buy / Target / ROI leave the table; docked they are back. Nothing overlaps.
+10. Docked and in XE's own window (XE option "Show inside the auction house (tabs)" off): nothing behind the panel
+   shows through, the Refresh button is at the top right in both.
 
 ## Known limits
 

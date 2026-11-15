@@ -43,12 +43,19 @@ Tests (no network): `uv run pytest`
    confirmed traded value, half to the most confirmed units. The funnel line counts every drop.
 2. **Demand** over the hold window = `confirmed_24h + w × possible_24h` (w: 0 / 0.25 / 0.5 for
    conservative / balanced / aggressive). Our quantity is capped at 25 / 40 / 60 % of that demand.
-3. **Buy plan**: walk the price ladder cheapest-first (whole stacks on partial levels) within the per-item cap.
+3. **Buy plans** (V1.3 quantity optimisation): walk the price ladder cheapest-first within the per-item cap and
+   try every full level plus the counts 1, 2, 3, 5, 10, 15, 20, 30, 50 … 5000 inside a level (whole stacks only).
+   Each quantity gets its own cost, max buy price, remaining ladder, target, competing units, liquidity and scenarios.
 4. **Target price**: the highest undercut price (`next level − 1c`) not above the **reference price**
    (min of the 72 h median lowest ask and Blackwater's 3-day usual price) where
    `competing units at/below target + our qty ≤ demand`. Historical prices alone never set the target.
    Competing = every unit left at or below the target after our purchase, including what remains of the level we
-   buy from (e.g. 600 @ 49c, we buy 200 → 400 compete). When the ladder is older than `--ladder-max-age-hours` or
+   buy from (e.g. 600 @ 49c, we buy 200 → 400 compete), units exactly at the target, and your own existing listings at
+   or below it (in-game ladder only: never in the buy plan, counted once; JSON `liquidity_basis` splits other sellers
+   / your listings). Only the 40 cheapest price levels are analysed: a target at or past the first level not analysed
+   makes competing a minimum (`>=N`, `ladder_truncated`, no BUY); below it the count is exact. So buying fewer units of a level does not make ours sell
+   sooner; when that target is not liquid enough, the plan is also tried at the highest lower undercut whose trusted
+   buyers cover the units ahead of ours (kept only if it still meets min ROI and min profit). When the ladder is older than `--ladder-max-age-hours` or
    newer in-game data shows a different price or >10 % different listed units, competing is `UNKNOWN`.
 5. **Liquidity** (a class, not a probability): `coverage = trusted buyers / (competing + our qty + fresh supply)`.
    Trusted buyers = `confirmed_24h × haircut` (0.35 / 0.5 / 0.7), because Blackwater's sales are inferred.
@@ -65,6 +72,11 @@ Tests (no network): `uv run pytest`
 8. **Decision**: BUY only if ROI ≥ min, net profit ≥ `--min-profit-silver`, liquidity class high enough, no strong
    downtrend, conservative loss within limit, data fresh and complete, (Armor/Weapon/Recipe) enough sales, **and**
    the buy plan and competing units come from a fresh in-game ladder. Each failed rule is recorded in `rejections`.
+   **Chosen plan**: among the plans that pass the quantity rules (liquidity, conservative loss, ROI, min profit), the
+   one with the most expected net gold (ties: the smaller position). If none passes, the one closest to passing
+   (fewest failed rules, liquidity first), so the item stays WATCH/AVOID. Item rules (trend, stale data, rare buyers)
+   apply to every quantity. `quantity_note` explains the choice; `quantity_options` (JSON) lists the chosen plan and the
+   five best others.
 9. **Allocation**: BUYs ranked by `net profit × coverage × score`, greedy within budget; a position that does not fit is
    re-planned smaller; max 2 items per class+subclass. Fewer than N BUYs is a valid answer.
 10. **Output groups**: *Executable* = BUYs confirmed by current data. *Theoretical* = items whose only failures are data
@@ -82,7 +94,7 @@ Tests (no network): `uv run pytest`
 1. **In-game ladder** (`addon/MarketLadder` in this repo, file `SavedVariables/MarketLadder.lua`). XE (`XE_Economy`)
    already runs the full `C_AuctionHouse.ReplicateItems` scan (whole house, once per 15 min) but keeps only the
    lowest price and total units per item. MarketLadder hooks XE's scan-done callback, reads the same replicate list
-   (no query of its own) and saves every buyout level (price, units, auctions; your own auctions left out).
+   (no query of its own) and saves every buyout level (price, units, auctions; the 40 cheapest per item plus the first price cut off; your own auctions kept apart).
    When this ladder is newer than Blackwater's, it **replaces** Blackwater's ladder for every item: the buy plan,
    max buy price, target and competing units are computed on it (source `XE ladder`, confidence HIGH). An item
    missing from a newer in-game scan has nothing to buy (`no_ladder`). Older than `--ingame-max-age-hours`

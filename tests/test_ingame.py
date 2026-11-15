@@ -280,3 +280,19 @@ def test_funnel_explains_why_nothing_was_bought():
     f = asyncio.run(go())["stats"]["funnel"]
     assert (f["listed"], f["eligible"], f["executable_buy"]) == (2, 2, 0)
     assert f["rejected_any"] == {"unconfirmed": f["analysed"]} and f["theoretical"] == f["analysed"]
+
+
+def test_v13_ladder_file_carries_own_listings_cut_and_unknown_sellers(tmp_path):
+    p = tmp_path / "XE.lua"
+    p.write_text(XE_FILE, encoding="utf-8")
+    (tmp_path / "MarketLadder.lua").write_text(LADDER_FILE.replace(
+        '["names"]', '["own"] = { [1] = "900:40:2" }, ["cut"] = { [7] = 1200 }, ["nown"] = { [1] = 3 }, ["names"]'),
+        encoding="utf-8")
+    d = load_xe(p, "EU PvE-Horde", now=NOW)
+    assert d.ladder_extras(1) == {"ladder_cut": None, "own_ladder": [d.own_ladders[1][0]], "own_unknown": 3}
+    assert (d.own_ladders[1][0].price, d.own_ladders[1][0].units) == (900, 40)
+    assert d.ladder_extras(7) == {"ladder_cut": 1200, "own_ladder": [], "own_unknown": 0}
+
+
+def test_pre_v13_ladder_file_has_own_listings_untracked(xe):
+    assert xe.own_ladders is None and xe.ladder_extras(1)["own_ladder"] is None

@@ -2,6 +2,8 @@ import json
 from datetime import timedelta
 from pathlib import Path
 
+import pytest
+
 from conftest import MARKET_URL, NOW, make_detail
 
 from wow_market.analyzer import Decision, ScanConfig, analyze, buy_plans, pick_target
@@ -16,9 +18,11 @@ def L(price, units, listings=1):
 
 def test_buy_plans_respects_cost_qty_and_stacks():
     plans = list(buy_plans([L(50, 20, 4), L(100, 50, 10)], cost_cap=1_600, qty_cap=100))
-    # level 1 fully (1000c), then 600c left buys 6 units at 100c -> rounded down to one stack of 5
-    assert [(q, c, p) for q, c, p, _ in plans] == [(20, 1000, 50), (25, 1500, 100)]
-    assert plans[1][3][0].units == 45  # remaining ladder after the partial buy
+    # QTY_STEPS inside level 1 in whole stacks of 5 (1, 2, 3 round to 0), level 1 fully (1000c),
+    # then 600c left buys 6 units at 100c -> rounded down to one stack of 5
+    assert [(q, c, p) for q, c, p, _ in plans] == [(5, 250, 50), (10, 500, 50), (15, 750, 50), (20, 1000, 50), (25, 1500, 100)]
+    assert plans[0][3][0].units == 15  # the rest of level 1 stays in the ladder ahead of level 2
+    assert plans[-1][3][0].units == 45  # remaining ladder after the partial buy
 
 
 def test_buy_plans_stops_when_nothing_affordable():
@@ -49,12 +53,24 @@ def test_profitable_liquid_item_is_buy():
 
 
 def test_expected_deposit_loss_and_low_liquidity():
-    # trusted buyers = 50% of 40 = 20 vs 50 competing + 20 ours -> coverage 0.29
-    o = analyze(make_detail(conf=40, poss=400, vendor=40), CFG, NOW, MARKET_URL)
+    # trusted buyers = 50% of 30 = 15 vs 50 competing + 20 ours -> coverage 0.21; even undercutting the 50
+    # (999c, only our 20 ahead) leaves 15/20 = 0.75x, so no price makes it liquid
+    o = analyze(make_detail(conf=30, poss=400, vendor=40), CFG, NOW, MARKET_URL)
     assert o.quantity == 20 and o.target_price == 1000
-    assert round(o.liquidity_coverage, 3) == 0.286 and o.liquidity == "LOW"
-    assert o.net_profit == 19_000 - 10_000 - 114  # one auction of 20: max(1s, 40c*20%*20)=160c, times (1 - 0.286)
+    assert round(o.liquidity_coverage, 3) == 0.214 and o.liquidity == "LOW"
+    assert o.net_profit == 19_000 - 10_000 - 126  # one auction of 20: max(1s, 40c*20%*20)=160c, times (1 - 0.214)
     assert o.decision is Decision.WATCH and "liquidity" in o.rejections
+    assert o.quantity_note.startswith("no plan of 5-20 units passes the risk limits")
+
+
+def test_undercut_target_when_the_demand_target_is_illiquid():
+    # 20 trusted buyers: at 1000c the 50 competing units sell first (0.29x), at 999c only our 20 are listed (1.00x)
+    o = analyze(make_detail(conf=40, poss=400, vendor=40), CFG, NOW, MARKET_URL)
+    assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 20, 999, 0)
+    assert o.liquidity == "MEDIUM" and o.liquidity_coverage == 1.0
+    # 1c lower but no expected deposit loss: the liquid plan also nets most, so nothing bigger was rejected
+    assert o.quantity_note.startswith("20 units at 9s 99c selected: most expected net (89s 81c) of 8 plans")
+    assert o.quantity_options[0]["target"] == 999 and "liquidity" in o.quantity_options[1]["fails"]
 
 
 def test_deposit_cost_per_auction_with_minimum():
@@ -190,3 +206,133 @@ def test_rockshard_competing_counts_units_left_at_our_buy_price():
 def test_old_ladder_makes_competing_unknown():
     o = analyze(make_detail(), CFG, NOW, MARKET_URL, source_time=NOW - timedelta(hours=2))
     assert o.competing_status == "UNKNOWN" and not o.unverified  # 2h: ladder too old, data not yet stale
+
+
+# --- V1.3 risk-aware quantity optimisation (scenarios A-G)
+
+KABOB = dict(ladder=((200, 87, 9), (250, 60, 6), (300, 61, 5), (309, 200, 10)), conf=216, poss=165, vendor=50,
+             history=[310] * 72, usual=310, new24=300, removed24=500, class_name="Consumable", subclass="Food & Drink")
+
+
+def test_a_kabob_smaller_quantity_does_not_fix_liquidity():
+    # 87 at 2s, 121 competing below the 3s 8c target, 216 / 165 inferred sales: 108 trusted buyers
+    o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
+    assert o.decision is Decision.WATCH and {"liquidity", "deposit_risk"} <= set(o.rejections)
+    at_308 = [op for op in o.quantity_options if op["target"] == 308 and op["max_buy"] == 200]
+    assert {op["qty"] for op in at_308} >= {27, 36, 45, 72, 87}  # smaller quantities were checked
+    # the 2s units we leave behind still sell before ours: coverage is the same at every size
+    assert len({op["coverage"] for op in at_308}) == 1 and all("liquidity" in op["fails"] for op in at_308)
+    assert o.quantity_note.startswith("no plan of 9-97 units passes the risk limits")
+
+
+def test_a_kabob_becomes_buy_only_when_an_undercut_is_liquid():
+    # same item, but only 20 units sit between 2s and the target: undercutting them (2s 99c) leaves only ours ahead
+    d = make_detail(**{**KABOB, "ladder": ((200, 87, 9), (300, 20, 2), (309, 200, 10))})
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 87, 299, 0)
+    assert o.liquidity == "MEDIUM" and o.liquidity_coverage >= 1 and o.scenarios["conservative"].net_profit >= 0
+    assert o.roi >= CFG.min_roi and o.net_profit >= CFG.min_profit and not o.rejections
+    assert o.quantity_note.startswith("87 units at 3s 8c rejected (liquidity LOW (0.94x)); 87 units at 2s 99c selected")
+
+
+def test_b_dynamite_downtrend_survives_a_smaller_quantity():
+    # 50 units: healthy book, but the lowest ask fell 15% (beyond the 10% balanced limit)
+    d = make_detail(ladder=((500, 50, 5), (1000, 100, 10)), history=[1000] * 48 + [850] * 24, usual=1000)
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    assert len(o.quantity_options) > 1 and min(op["qty"] for op in o.quantity_options) < 50
+    assert o.decision is not Decision.BUY and "trend" in o.rejections
+
+
+def test_c_dense_stone_severe_downtrend_never_buy():
+    d = make_detail(ladder=((300, 72, 6), (1000, 100, 10)), history=[1000] * 48 + [590] * 24, usual=1000)
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    assert round(o.trend, 2) == -0.41 and "trend" in o.rejections and o.decision is not Decision.BUY
+    assert any(op["qty"] < o.quantity for op in o.quantity_options)
+
+
+def test_e_more_units_into_a_dearer_level_reprices_cost_and_roi():
+    d = make_detail(ladder=((300, 40, 8), (450, 200, 20), (1000, 500, 50)), conf=2000)
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    opts = {op["qty"]: op for op in o.quantity_options}
+    deep = [op for op in o.quantity_options if op["qty"] > 40]
+    assert deep and all(op["max_buy"] == 450 and op["cost"] == 40 * 300 + (op["qty"] - 40) * 450 for op in deep)
+    assert all(op["roi"] == round(op["net"] / op["cost"], 3) for op in opts.values())
+    shallow = [op for op in o.quantity_options if op["qty"] <= 40 and op["target"] == deep[0]["target"]]
+    assert all(s["roi"] > deep[0]["roi"] for s in shallow)  # the dearer units dilute the ROI
+
+
+def test_f_no_safe_quantity_keeps_watch_or_avoid():
+    o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
+    assert o.decision is not Decision.BUY and all(op["fails"] for op in o.quantity_options)
+    o = analyze(make_detail(ladder=((990, 50, 5), (1000, 50, 5))), CFG, NOW, MARKET_URL)  # no margin at any size
+    assert o.decision is Decision.AVOID and all({"roi", "min_profit"} <= set(op["fails"]) for op in o.quantity_options)
+
+
+def test_g_conservative_scenario_counts_unsold_units_and_lost_deposits():
+    from wow_market.analyzer import deposit_cost
+    from wow_market.money import net_after_cut
+
+    o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
+    c = o.scenarios["conservative"]
+    unsold = o.quantity - c.units_sold
+    assert unsold > 0
+    want = net_after_cut(c.price * c.units_sold, CFG.ah_fee) + 50 * unsold - deposit_cost(unsold, 50, 20, CFG) - o.cost
+    assert c.net_profit == want and c.net_profit < -CFG.profile.max_conservative_loss * o.cost
+    # a smaller position at the same price loses less gold, though not a smaller share of it
+    by_qty = sorted((op for op in o.quantity_options if op["target"] == 308 and op["max_buy"] == 200), key=lambda op: op["qty"])
+    assert by_qty[0]["conservative_net"] > by_qty[-1]["conservative_net"]
+    assert all("deposit_risk" in op["fails"] for op in by_qty)
+
+
+# --- V1.3 competition accuracy: own listings and the cut ladder
+
+def test_listings_at_the_target_price_compete():
+    rest = [L(100, 10), L(200, 5)]
+    assert pick_target(rest, qty=5, demand=100, cap=100) == (100, 10)  # 10 @ 100c sit exactly at the target
+
+
+def test_own_listings_compete_but_are_never_bought():
+    base = analyze(make_detail(), CFG, NOW, MARKET_URL)
+    # 30 of yours at 400c (cheaper than any other seller), 40 at 900c, 25 above the target
+    own = [L(400, 30, 3), L(900, 40, 2), L(1100, 25, 1)]
+    o = analyze(make_detail().model_copy(update={"own_ladder": own}), CFG, NOW, MARKET_URL)
+    assert (o.max_buy_price, o.cost) == (base.max_buy_price, base.cost) and o.max_buy_price == 500
+    assert o.target_price == base.target_price == 1000
+    assert o.competing_below_target == base.competing_below_target + 70 and o.competing_own == 70
+    b = o.liquidity_basis
+    assert (b["other_sellers_at_or_below_target"], b["your_listings_at_or_below_target"]) == (base.competing_below_target, 70)
+    assert any("70 your listings" in r for r in o.reasons)
+
+
+def test_fresh_supply_is_not_counted_twice_with_listed_stock():
+    base = analyze(make_detail(), CFG, NOW, MARKET_URL)
+    o = analyze(make_detail().model_copy(update={"own_ladder": [L(900, 40)]}), CFG, NOW, MARKET_URL)
+    b = o.liquidity_basis
+    # fresh supply is a flow estimate from the other sellers' ladder mix: your listed stock leaves it unchanged
+    assert b["fresh_supply_expected_at_or_below_target"] == base.liquidity_basis["fresh_supply_expected_at_or_below_target"]
+    units = b["competing_at_or_below_target"] + b["our_quantity"] + b["fresh_supply_expected_at_or_below_target"]
+    assert b["coverage"] == pytest.approx(b["trusted_buyers"] / units, abs=2e-3)
+
+
+def test_target_past_the_cut_ladder_is_incomplete_and_never_buy():
+    o = analyze(make_detail().model_copy(update={"ladder_cut": 1000}), CFG, NOW, MARKET_URL)
+    assert o.target_price == 1000 and not o.competing_complete
+    assert o.decision is Decision.WATCH and o.rejections == ["ladder_truncated"]
+    assert any("at least" in r for r in o.risks)
+
+
+def test_target_below_the_cut_is_exact_and_can_buy():
+    base = analyze(make_detail(), CFG, NOW, MARKET_URL)
+    o = analyze(make_detail().model_copy(update={"ladder_cut": 1001}), CFG, NOW, MARKET_URL)
+    assert o.competing_complete and o.decision is Decision.BUY
+    assert o.competing_below_target == base.competing_below_target
+
+
+def test_more_than_40_levels_cut_the_analysed_ladder():
+    # 41 levels: all 40 analysed units are bought, the 1000c target sits on the 41st level (50 units not analysed),
+    # so the 0 competing counted is only a minimum
+    ladder = tuple((500 + i, 1, 1) for i in range(40)) + ((1000, 50, 10),)
+    o = analyze(make_detail(ladder=ladder), CFG, NOW, MARKET_URL)
+    assert o.liquidity_basis["ladder_cut_price"] == 1000
+    assert (o.quantity, o.target_price, o.competing_below_target) == (40, 1000, 0) and not o.competing_complete
+    assert o.decision is Decision.WATCH and o.rejections == ["ladder_truncated"]

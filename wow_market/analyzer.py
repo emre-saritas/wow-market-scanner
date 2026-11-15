@@ -13,6 +13,11 @@ from .money import format_copper, net_after_cut, roi
 # Categories where profit usually depends on a rare buyer showing up.
 RARE_BUYER_CLASSES = {"Armor", "Weapon", "Recipe"}
 MAX_LADDER_LEVELS = 40
+# Quantities tried inside a ladder level besides its full depth: enough to find a smaller position that passes the
+# risk limits without trying every unit count (each is rounded down to the level's whole stacks).
+QTY_STEPS = (1, 2, 3, 5, 10, 15, 20, 30, 40, 50, 75, 100, 150, 200, 300, 500, 750, 1000, 1500, 2000, 3000, 5000)
+# Quantity-dependent BUY rules (checked in _finish too), in the order the optimiser protects them.
+QTY_RULES = ("liquidity", "deposit_risk", "roi", "min_profit")
 
 
 class Decision(StrEnum):
@@ -92,6 +97,8 @@ class Opportunity:
     target_price: int | None = None
     competing_below_target: int = 0
     competing_status: str = "CURRENT"  # CURRENT | UNKNOWN (ladder too old or contradicted by newer in-game data)
+    competing_own: int = 0  # your existing listings included in competing_below_target
+    competing_complete: bool = True  # False: target at/above the cut ladder, competing_below_target is a minimum
     ladder_at: datetime | None = None
     net_profit: int = 0
     roi: float = 0.0
@@ -119,6 +126,8 @@ class Opportunity:
     missing: list[str] = field(default_factory=list)
     unverified: bool = False
     data_captured_at: datetime | None = None
+    quantity_note: str = ""  # why this quantity was chosen over the others checked
+    quantity_options: list[dict] = field(default_factory=list)  # debug: chosen plan first, then the best others
     real_sales: dict | None = None  # Blackwater /shared (players' real sale prices)
     real_sales_ok: bool | None = None  # do real sales support the target price?
     ladder_source: str = "BW"  # BW | XE (in-game ladder, set by the allocator)
@@ -147,6 +156,8 @@ class _Plan:
     base: Scenario
     optimistic: Scenario
     conservative: Scenario
+    liquidity: str = "NONE"
+    fails: list[str] = field(default_factory=list)  # failed QTY_RULES
 
 
 def _clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
@@ -154,24 +165,26 @@ def _clamp(x: float, lo: float = 0.0, hi: float = 1.0) -> float:
 
 
 def buy_plans(levels: list[LadderLevel], cost_cap: int, qty_cap: int):
-    """Yield (qty, cost, max_price, remaining_ladder) buying progressively deeper into the ladder.
-    Partial levels are bought in whole average-size stacks."""
+    """Yield (qty, cost, max_price, remaining_ladder) for each candidate quantity, cheapest units first: the
+    QTY_STEPS counts and every full level, up to the caps. Partial levels are bought in whole average-size stacks."""
     qty = cost = 0
     for i, lvl in enumerate(levels):
         if lvl.price <= 0:
             continue
+        stack = max(1, lvl.units // max(1, lvl.listings))
         can = min(lvl.units, qty_cap - qty, (cost_cap - cost) // lvl.price)
         if can < lvl.units:
-            stack = max(1, lvl.units // max(1, lvl.listings))
             can -= can % stack
         if can <= 0:
             return
+        parts = sorted({(s - qty) - (s - qty) % stack for s in QTY_STEPS if qty < s < qty + can} - {0})
+        for n in parts + [can]:
+            left = lvl.units - n
+            rest = ([LadderLevel(price=lvl.price, units=left, listings=1)] if left else []) + levels[i + 1 :]
+            yield qty + n, cost + n * lvl.price, lvl.price, rest
         qty += can
         cost += can * lvl.price
-        left = lvl.units - can
-        rest = ([LadderLevel(price=lvl.price, units=left, listings=1)] if left else []) + levels[i + 1 :]
-        yield qty, cost, lvl.price, rest
-        if left:
+        if can < lvl.units:
             return
 
 
@@ -184,15 +197,21 @@ def deposit_cost(units: int, vendor: int, stack: int, cfg: ScanConfig) -> int:
     return full * per(stack) + (per(rest) if rest else 0)
 
 
-def pick_target(rest: list[LadderLevel], qty: int, demand: float, cap: int | None) -> tuple[int | None, int]:
+def _units_at_or_below(levels, t: int) -> int:
+    return sum(lvl.units for lvl in levels if lvl.price <= t)
+
+
+def pick_target(rest: list[LadderLevel], qty: int, demand: float, cap: int | None,
+                own: list[LadderLevel] = ()) -> tuple[int | None, int]:
     """Highest undercut price whose competing units (priced at or below it) plus our qty fit in demand.
+    Competing = other sellers left after our buy + your existing listings (`own`: never bought, only sold against).
     Returns (target, competing_units); target None when no price clears in the holding window."""
     cands = {lvl.price - 1 for lvl in rest}
     if cap is not None:
         cands = {c for c in cands if c <= cap} | {cap}
     competing = 0
     for t in sorted(cands, reverse=True):
-        competing = sum(lvl.units for lvl in rest if lvl.price <= t)
+        competing = _units_at_or_below(rest, t) + _units_at_or_below(own, t)
         if t > 0 and competing + qty <= demand:
             return t, competing
     return None, competing
@@ -251,7 +270,14 @@ def analyze(
         vendor_sell=info.sell_price,
         data_captured_at=detail.captured_at,
     )
-    levels = sorted((lvl for lvl in detail.ladder if lvl.units > 0), key=lambda lvl: lvl.price)[:MAX_LADDER_LEVELS]
+    levels = sorted((lvl for lvl in detail.ladder if lvl.units > 0), key=lambda lvl: lvl.price)
+    # Only the cheapest MAX_LADDER_LEVELS are analysed (the addon saves no more): competing is exact below the cut.
+    cuts = [c for c in (detail.ladder_cut, levels[MAX_LADDER_LEVELS].price if len(levels) > MAX_LADDER_LEVELS else None) if c]
+    cut = min(cuts) if cuts else None
+    levels = levels[:MAX_LADDER_LEVELS]
+    own = sorted((lvl for lvl in detail.own_ladder or [] if lvl.units > 0), key=lambda lvl: lvl.price)
+    if detail.own_unknown:
+        o.missing.append(f"own listings: {detail.own_unknown} auctions with an unreadable seller counted as other sellers")
     o.lowest_ask = levels[0].price if levels else cur.minimum_ask_copper
 
     # --- data completeness and freshness
@@ -318,22 +344,22 @@ def analyze(
     cost_cap = min(cfg.max_per_item, max_cost if max_cost is not None else cfg.max_per_item)
     qty_cap = math.floor(demand * p.max_demand_share)
 
-    plans: list[_Plan] = []
-    for qty, cost, max_price, rest in buy_plans(levels, cost_cap, qty_cap):
-        if cap is not None and max_price >= cap:
-            break  # buying at/above the reference price cannot be a flip
-        target, competing = pick_target(rest, qty, demand, cap)
-        if target is None:
-            continue
+    def inflow_at(t: int) -> float:
         # share of fresh supply expected at or below our price, using today's ladder as the price mix
-        inflow = net_inflow * sum(lvl.units for lvl in levels if lvl.price <= target) / max(1, ladder_units)
-        coverage = trusted / max(1.0, competing + qty + inflow)
+        return net_inflow * sum(lvl.units for lvl in levels if lvl.price <= t) / max(1, ladder_units)
+
+    def coverage_at(t: int, competing: int, qty: int) -> float:
+        return trusted / max(1.0, competing + qty + inflow_at(t))
+
+    def make_plan(qty, cost, max_price, rest, target, competing) -> _Plan:
+        inflow = inflow_at(target)
+        coverage = coverage_at(target, competing, qty)
         fill = _clamp(coverage)
         unsold = qty - math.floor(qty * fill)
         base_profit = net_after_cut(target * qty, cfg.ah_fee) - cost - round(deposits(qty) * (1 - fill))
         base = Scenario(target, qty, base_profit, roi(base_profit, cost))
 
-        t_opt, _ = pick_target(rest, qty, demand_opt, cap_opt)
+        t_opt, _ = pick_target(rest, qty, demand_opt, cap_opt, own)
         t_opt = max(t_opt or target, target)
         opt_profit = net_after_cut(t_opt * qty, cfg.ah_fee) - cost
         optimistic = Scenario(t_opt, qty, opt_profit, roi(opt_profit, cost))
@@ -342,32 +368,109 @@ def analyze(
         sold = qty - unsold
         cons_profit = net_after_cut(t_cons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - cost
         conservative = Scenario(t_cons, sold, cons_profit, roi(cons_profit, cost))
-        plans.append(_Plan(qty, cost, max_price, target, competing, fill, coverage, inflow, base, optimistic, conservative))
+        return _Plan(qty, cost, max_price, target, competing, fill, coverage, inflow, base, optimistic, conservative)
+
+    need = LIQUIDITY_RANK[p.min_liquidity]
+    plans: list[_Plan] = []
+    for qty, cost, max_price, rest in buy_plans(levels, cost_cap, qty_cap):
+        if cap is not None and max_price >= cap:
+            break  # buying at/above the reference price cannot be a flip
+        target, competing = pick_target(rest, qty, demand, cap, own)
+        if target is None:
+            continue
+        plans.append(make_plan(qty, cost, max_price, rest, target, competing))
+        # Units left at or below the target sell before ours whatever we buy, so a smaller quantity alone rarely
+        # changes liquidity. Also try the highest lower undercut whose trusted buyers cover the units ahead of ours,
+        # kept only when it still meets the ROI and profit minimums (a cheaper price that cannot pay is no option).
+        if LIQUIDITY_RANK[liquidity_class(round(plans[-1].coverage, 3), conf24)] >= need:
+            continue
+        for t in sorted({lvl.price - 1 for lvl in rest if max_price < lvl.price - 1 < target}, reverse=True):
+            comp = _units_at_or_below(rest, t) + _units_at_or_below(own, t)
+            if LIQUIDITY_RANK[liquidity_class(round(coverage_at(t, comp, qty), 3), conf24)] >= need:
+                alt = make_plan(qty, cost, max_price, rest, t, comp)
+                if alt.base.roi >= cfg.min_roi and alt.base.net_profit >= cfg.min_profit:
+                    plans.append(alt)
+                break
 
     if not plans:
         o.risks.append("no quantity can be resold above cost within the holding window")
         return _finish(o, cfg)
 
-    good = [
-        pl for pl in plans
-        if pl.base.roi >= cfg.min_roi and pl.base.net_profit >= cfg.min_profit
-        and LIQUIDITY_RANK[liquidity_class(pl.coverage, conf24)] >= LIQUIDITY_RANK[p.min_liquidity]
-    ]
-    # absolute expected gold first: the best plan is the one that earns the most, not the best ratio
-    best = max(good or plans, key=lambda pl: pl.base.net_profit)
+    for pl in plans:
+        pl.liquidity = liquidity_class(round(pl.coverage, 3), conf24)  # rounded as _finish sees it
+        pl.fails = _qty_fails(pl, cfg)
+    safe = [pl for pl in plans if not pl.fails]
+    # Most expected gold among the quantities that pass every quantity rule; when none does, the one closest to
+    # passing (fewest failed rules, liquidity first). Ties keep the smaller position (plans grow in quantity).
+    best = (max(safe, key=lambda pl: pl.base.net_profit) if safe
+            else min(plans, key=lambda pl: (len(pl.fails), [c in pl.fails for c in QTY_RULES], -pl.base.net_profit)))
+    o.quantity_note = _quantity_note(best, plans, bool(safe))
+    others = sorted((pl for pl in plans if pl is not best), key=lambda pl: -pl.base.net_profit)[:5]
+    o.quantity_options = [_option(pl) for pl in [best, *others]]
     o.quantity, o.cost, o.max_buy_price = best.qty, best.cost, best.max_price
     o.target_price, o.competing_below_target = best.target, best.competing
+    o.competing_own = _units_at_or_below(own, best.target)
+    o.competing_complete = cut is None or best.target < cut
     o.net_profit, o.roi, o.est_fill_24h = best.base.net_profit, best.base.roi, best.fill
     o.scenarios = {"optimistic": best.optimistic, "base": best.base, "conservative": best.conservative}
     o.liquidity_coverage = round(best.coverage, 3)
     o.liquidity_basis = {
         "confirmed_24h": conf24, "possible_24h": poss24, "sales_haircut": p.sales_haircut,
-        "trusted_buyers": round(trusted, 1), "competing_at_or_below_target": best.competing, "our_quantity": best.qty,
+        "trusted_buyers": round(trusted, 1), "competing_at_or_below_target": best.competing,
+        "other_sellers_at_or_below_target": best.competing - o.competing_own,
+        "your_listings_at_or_below_target": o.competing_own if detail.own_ladder is not None else None,
+        "competing_complete": o.competing_complete, "ladder_cut_price": cut, "our_quantity": best.qty,
         "new_units_24h": new24, "removed_units_24h": removed, "net_fresh_supply_24h": round(net_inflow, 1),
         "fresh_supply_expected_at_or_below_target": round(best.inflow, 1), "coverage": round(best.coverage, 3),
         "note": "coverage = trusted buyers / (competing + ours + fresh supply below us); a heuristic, not a probability",
     }
     return _finish(o, cfg, demand)
+
+
+def _qty_fails(pl: _Plan, cfg: ScanConfig) -> list[str]:
+    """The quantity-dependent BUY rules this plan fails, in QTY_RULES order (the same tests as _finish)."""
+    p = cfg.profile
+    fails = []
+    if LIQUIDITY_RANK[pl.liquidity] < LIQUIDITY_RANK[p.min_liquidity]:
+        fails.append("liquidity")
+    if pl.conservative.net_profit < -p.max_conservative_loss * pl.cost:
+        fails.append("deposit_risk")
+    if pl.base.roi < cfg.min_roi:
+        fails.append("roi")
+    if pl.base.net_profit < cfg.min_profit:
+        fails.append("min_profit")
+    return fails
+
+
+def _why(pl: _Plan) -> str:
+    words = {
+        "liquidity": f"liquidity {pl.liquidity} ({pl.coverage:.2f}x)",
+        "deposit_risk": f"conservative loss {format_copper(-pl.conservative.net_profit)}",
+        "roi": f"ROI {pl.base.roi:.0%}",
+        "min_profit": f"net {format_copper(pl.base.net_profit)}",
+    }
+    return ", ".join(words[c] for c in pl.fails)
+
+
+def _quantity_note(best: _Plan, plans: list[_Plan], safe: bool) -> str:
+    top = max(plans, key=lambda pl: pl.base.net_profit)
+    span = f"{plans[0].qty}-{plans[-1].qty}" if len(plans) > 1 else str(plans[0].qty)
+    if safe:
+        note = (f"{_at(best)} selected: most expected net ({format_copper(best.base.net_profit)}) of {len(plans)} plans "
+                f"checked ({span} units) within the liquidity, conservative-loss, ROI and profit limits")
+        return note if top is best else f"{_at(top)} rejected ({_why(top)}); {note}"
+    note = f"no plan of {span} units passes the risk limits; {_at(best)} comes closest ({_why(best)})"
+    return note if top is best else f"{note}; {_at(top)} would net most but fails {_why(top)}"
+
+
+def _at(pl: _Plan) -> str:
+    return f"{pl.qty} units at {format_copper(pl.target)}"
+
+
+def _option(pl: _Plan) -> dict:
+    return {"qty": pl.qty, "cost": pl.cost, "max_buy": pl.max_price, "target": pl.target, "competing": pl.competing,
+            "net": pl.base.net_profit, "roi": round(pl.base.roi, 3), "conservative_net": pl.conservative.net_profit,
+            "liquidity": pl.liquidity, "coverage": round(pl.coverage, 3), "fails": pl.fails}
 
 
 def apply_real_sales(o: Opportunity, s: SharedSales | None) -> Opportunity:
@@ -445,6 +548,9 @@ def _finish(o: Opportunity, cfg: ScanConfig, demand: float = 0.0, reject: str | 
         soft.append(("deposit_risk", f"conservative scenario (unsold units + lost deposits) loses {format_copper(-cons.net_profit)}"))
     if o.class_name in RARE_BUYER_CLASSES and (conf24 < 5 or (o.sales_7d_confirmed or 0) < 20):
         soft.append(("rare_buyer", f"{o.class_name} relies on rare buyers (only {conf24} confirmed sales/24h)"))
+    if not o.competing_complete:
+        soft.append(("ladder_truncated", f"competition incomplete: target is past the saved price ladder "
+                     f"(cheapest {MAX_LADDER_LEVELS} levels), at least {o.competing_below_target} units compete"))
     if o.unverified:
         soft.append(("stale_data", "unverified: stale or incomplete source data"))
     o.risks.extend(m for _, m in blockers + soft)
@@ -465,7 +571,8 @@ def _finish(o: Opportunity, cfg: ScanConfig, demand: float = 0.0, reject: str | 
         b = o.liquidity_basis
         o.reasons.append(
             f"liquidity {o.liquidity}: {b['trusted_buyers']} trusted buyers ({p.sales_haircut:.0%} of {conf24} inferred sales) "
-            f"vs {o.competing_below_target} listed at/below target + {o.quantity} ours + "
+            f"vs {o.competing_below_target - o.competing_own} other sellers + {o.competing_own} your listings at/below target"
+            f" + {o.quantity} ours + "
             f"~{b['fresh_supply_expected_at_or_below_target']:.0f} fresh supply"
         )
         if o.trend is not None and abs(o.trend) <= 0.05:

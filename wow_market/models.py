@@ -101,3 +101,8 @@ class ItemDetail(_Model):
     ladder: list[LadderLevel] = Field(default_factory=list)
     series: list[SeriesPoint] = Field(default_factory=list)
     captured_at: datetime | None = None
+    # set from the in-game ladder only: price of the first level not saved (None = ladder complete), your own
+    # listings (None = not tracked) and auctions whose seller was unreadable (counted in `ladder`)
+    ladder_cut: int | None = None
+    own_ladder: list[LadderLevel] | None = None
+    own_unknown: int = 0

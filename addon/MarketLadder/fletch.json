@@ -1,0 +1,14 @@
+{
+  "title": "Market Ladder",
+  "tagline": "Opportunities tab in XE Auction: the top 5 risk-checked flips on live prices.",
+  "about": "Refresh runs XE's full auction scan, keeps every buyout level and ranks flips as BUY / WATCH / AVOID against Blackwater history. It never buys or posts and sends no query of its own; buying is up to you.",
+  "features": [
+    "Opportunities tab inside XE Auction (or its own window)",
+    "Keeps the full buyout ladder from XE's scan",
+    "BUY / WATCH / AVOID with risk, confidence and the reason for each",
+    "Live-Only mode without History.lua: in-game prices only, never BUY"
+  ],
+  "commands": [
+    { "cmd": "/mladder", "what": "opens the Opportunities tab" }
+  ]
+}

@@ -38,9 +38,12 @@ def allocate(
             lad = ingame.ladders.get(d.item.id, [])
             cur = d.current.model_copy(update={"units": sum(lvl.units for lvl in lad),
                                               "minimum_ask_copper": lad[0].price if lad else None})
-            o = analyze(d.model_copy(update={"ladder": lad, "current": cur}), xe_cfg, now, market_url,
+            upd = {"ladder": lad, "current": cur} | ingame.ladder_extras(d.item.id)
+            o = analyze(d.model_copy(update=upd), xe_cfg, now, market_url,
                         max_cost=max_cost, source_time=lad_at, history_at=source_time)
             o.ladder_source = "XE"
+            if ingame.own_ladders is None:
+                o.missing.append("your existing listings not tracked (MarketLadder older than V1.3): not in competition")
         else:
             o = analyze(d, cfg, now, market_url, max_cost=max_cost, source_time=source_time)
         apply_real_sales(o, real_sales.get(d.item.id))

@@ -232,7 +232,8 @@ def _table(title: str, rows: list[dict]):
         t.add_column(col, justify="left" if col in ("Item", "Liquidity", "Source", "Conf", "Decision") else "right")
     for o in rows:
         color = {"BUY": "green", "WATCH": "yellow", "AVOID": "red"}[o["decision"]]
-        competing = str(o["competing_below_target"]) if o["competing_status"] == "CURRENT" else "UNKNOWN"
+        competing = ("UNKNOWN" if o["competing_status"] != "CURRENT"
+                     else str(o["competing_below_target"]) if o["competing_complete"] else f">={o['competing_below_target']}")
         t.add_row(
             o["name"] + (" [dim](unverified)[/]" if o["unverified"] else ""),
             _c(o["lowest_ask"]), _c(o["max_buy_price"]), _c(o["target_price"]), str(o["quantity"]), _c(o["cost"]),

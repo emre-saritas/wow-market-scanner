@@ -7,7 +7,9 @@ Read-only. Field meanings follow XE's own comments (XE_Economy/Modules/Auction/B
   Money.rec[character]     = [{s, d, id, q, k, g, c, p, t}] money ledger; s in ah_buy/ah_sale/ah_fee/ah_expired/ah_cancel
   Auction.hist[key][itemID] = "events|t:lowest:listings:units:soon;..."  XE's own price/units points
 MarketLadder.lua (addon/MarketLadder in this repo) = the full buyout ladder of XE's last full scan:
-  MarketLadderDB[key] = {t, n, items = {[id] = "price:units:listings;..."}, names = {[id] = name}}
+  MarketLadderDB[key] = {t, n, items = {[id] = "price:units:listings;..."}, names = {[id] = name},
+                         own = {[id] = "price:units:listings;..."}, cut = {[id] = price}, nown = {[id] = auctions}}
+  (own: your listings, left out of items; cut: first price level not saved; nown: auctions with no readable seller)
 The in-game ladder is the only source of buy plans and competing units; Blackwater supplies the history.
 """
 
@@ -15,7 +17,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from .analyzer import Decision, Opportunity
+from .analyzer import MAX_LADDER_LEVELS, Decision, Opportunity
 from .lua import LuaError, parse_saved_variables
 from .models import Current, ItemDetail, ItemInfo, LadderLevel, ListEntry, SeriesPoint
 from .money import format_copper
@@ -97,6 +99,9 @@ class InGameData:
     ladder_at: datetime | None = None
     ladders: dict[int, list[LadderLevel]] = field(default_factory=dict)
     names: dict[int, str] = field(default_factory=dict)
+    own_ladders: dict[int, list[LadderLevel]] | None = None  # your listings; None = not tracked (pre-V1.3 file)
+    ladder_cuts: dict[int, int] = field(default_factory=dict)  # item -> price of the first level not saved
+    own_unknown: dict[int, int] = field(default_factory=dict)  # item -> auctions whose seller was unreadable
     ladder_error: str | None = None
     hist: dict[int, list[SeriesPoint]] = field(default_factory=dict)  # XE's own lowest/units points
 
@@ -152,11 +157,21 @@ class InGameData:
             for i, lad in self.ladders.items()
         ]
 
+    def ladder_extras(self, item_id: int) -> dict:
+        """ItemDetail fields the in-game ladder adds: its cut, your own listings, unreadable sellers."""
+        own = None if self.own_ladders is None else self.own_ladders.get(item_id, [])
+        cut = self.ladder_cuts.get(item_id)
+        lad = self.ladders.get(item_id, [])
+        if own is None and len(lad) >= MAX_LADDER_LEVELS:  # pre-V1.3 file: a full ladder may hide levels above it
+            cut = lad[-1].price + 1
+        return {"ladder_cut": cut, "own_ladder": own,
+                "own_unknown": self.own_unknown.get(item_id, 0)}
+
     def fallback_detail(self, item_id: int, now: datetime) -> ItemDetail:
         """An ItemDetail from in-game data only: units that vanished between XE's points stand in as 'possible'
         sales (a floor, never confirmed) and XE's lowest-price points as the price history."""
         lad = self.ladders[item_id]
-        return ItemDetail(
+        return ItemDetail(**self.ladder_extras(item_id),
             item=ItemInfo(id=item_id, name=self.names.get(item_id, f"item {item_id}")),
             current=Current(units=sum(lvl.units for lvl in lad), listings=sum(lvl.listings for lvl in lad),
                             possible_24h=_vanished_24h(self.hist.get(item_id, []), now), minimum_ask_copper=lad[0].price),
@@ -222,7 +237,14 @@ def _vanished_24h(points: list[SeriesPoint], now: datetime) -> int:
     return n
 
 
-def load_ladder(path: Path, key: str) -> tuple[datetime | None, dict[int, list[LadderLevel]], dict[int, str]]:
+def _by_id(v) -> dict:
+    # the parser turns a table keyed exactly 1..n into a list
+    v = dict(enumerate(v, 1)) if isinstance(v, list) else (v or {})
+    return {i: x for i, x in v.items() if isinstance(i, int)}
+
+
+def load_ladder(path: Path, key: str) -> dict:
+    """-> {at, ladders, names, own_ladders (None when the file predates own tracking), ladder_cuts, own_unknown}"""
     try:
         g = parse_saved_variables(path.read_text(encoding="utf-8", errors="replace"))
     except (OSError, LuaError) as e:
@@ -230,12 +252,17 @@ def load_ladder(path: Path, key: str) -> tuple[datetime | None, dict[int, list[L
     db = (g.get("MarketLadderDB") or {}).get(key)
     if not db:
         raise InGameError(f"no MarketLadder data for {key!r} in {path}; run XE's full scan, then /reload")
-    items, names = db.get("items") or {}, db.get("names") or {}
-    # the parser turns a table keyed exactly 1..n into a list
-    items = dict(enumerate(items, 1)) if isinstance(items, list) else items
-    names = dict(enumerate(names, 1)) if isinstance(names, list) else names
-    ladders = {i: lad for i, rec in items.items() if isinstance(i, int) and isinstance(rec, str) and (lad := parse_ladder(rec))}
-    return _ts(db.get("t")), ladders, {i: n for i, n in names.items() if isinstance(n, str)}
+    def ladders(v):
+        return {i: lad for i, rec in _by_id(v).items() if isinstance(rec, str) and (lad := parse_ladder(rec))}
+
+    return {
+        "ladder_at": _ts(db.get("t")),
+        "ladders": ladders(db.get("items")),
+        "names": {i: n for i, n in _by_id(db.get("names")).items() if isinstance(n, str)},
+        "own_ladders": ladders(db["own"]) if "own" in db else None,
+        "ladder_cuts": {i: c for i, c in _by_id(db.get("cut")).items() if isinstance(c, int) and c > 0},
+        "own_unknown": {i: c for i, c in _by_id(db.get("nown")).items() if isinstance(c, int) and c > 0},
+    }
 
 
 def _rows(v) -> list:
@@ -295,10 +322,10 @@ def load_xe(path: Path, key: str, now: datetime | None = None) -> InGameData:
     hist = {i: parse_hist(h) for i, h in hist_raw.items() if isinstance(i, int) and isinstance(h, str)}
 
     ladder_path = path.with_name("MarketLadder.lua")
-    ladder_at, ladders, names, ladder_error = None, {}, {}, None
+    lad, ladder_error = {}, None
     if ladder_path.exists():
         try:
-            ladder_at, ladders, names = load_ladder(ladder_path, key)
+            lad = load_ladder(ladder_path, key)
         except InGameError as e:
             ladder_error = str(e)
     else:
@@ -321,9 +348,7 @@ def load_xe(path: Path, key: str, now: datetime | None = None) -> InGameData:
         gold_seen_at=_ts(max((chars[c].get("seen") or 0 for c in mine), default=0)),
         unlabeled_mail_in=(mail_n, mail_c),
         ladder_path=ladder_path if ladder_path.exists() else None,
-        ladder_at=ladder_at,
-        ladders=ladders,
-        names=names,
+        **lad,
         ladder_error=ladder_error,
         hist=hist,
     )
@@ -386,7 +411,7 @@ def annotate(
         o.data_confidence = "HIGH"
     else:
         o.data_confidence = "MEDIUM"
-    if o.competing_status != "CURRENT" and o.data_confidence == "HIGH":
+    if (o.competing_status != "CURRENT" or not o.competing_complete) and o.data_confidence == "HIGH":
         o.data_confidence = "MEDIUM"
     # real player sales (Blackwater /shared) move confidence one step; they never override a LOW
     if o.real_sales_ok and o.data_confidence == "MEDIUM":

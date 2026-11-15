@@ -12,11 +12,11 @@ from .models import ListEntry
 
 REALMS = {"normal": "Normal", "pvp": "PvP", "roleplay": "Roleplay"}
 # Rejections that only mean "the data cannot confirm it right now": such items are theoretical, not bad.
-DATA_REJECTIONS = {"price_mismatch", "unconfirmed", "ladder_unverified", "stale_data"}
+DATA_REJECTIONS = {"price_mismatch", "unconfirmed", "ladder_unverified", "ladder_truncated", "stale_data"}
 # Order used to name one primary reason per item in the funnel.
 REJECTION_ORDER = [
     "no_ladder", "no_sales", "no_plan", "price_mismatch", "stale_data", "roi", "min_profit", "liquidity", "trend",
-    "deposit_risk", "rare_buyer", "real_sales", "own_results", "no_history", "unconfirmed", "ladder_unverified",
+    "deposit_risk", "rare_buyer", "real_sales", "own_results", "no_history", "unconfirmed", "ladder_unverified", "ladder_truncated",
     "correlated", "budget", "rank",
 ]
 
