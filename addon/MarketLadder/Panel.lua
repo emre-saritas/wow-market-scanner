@@ -538,7 +538,10 @@ local function Build(page)
         P.market:SetText(Market(key))
         -- the button: Ready / Scanning / Analysing / Complete / Error
         local busy = Busy()
-        local label = (ML.state == "scanning" or ML.state == "reading") and "Scanning..." or ML.state == "analysing" and "Analysing..." or "Refresh Opportunities"
+        -- (between full scans a click only re-analyses the last scan: the button says so and when the next one is allowed)
+        local wait = A.DumpWaitText and A.DumpWaitText()
+        local label = (ML.state == "scanning" or ML.state == "reading") and "Scanning..." or ML.state == "analysing" and "Analysing..."
+            or wait and ("Re-analyse (scan in " .. wait .. ")") or "Refresh Opportunities"
         if P.refresh:GetText() ~= label then P.refresh:SetText(label) end
         local open = A and A.open
         P.refresh:SetEnabled(open and not busy and true or false)

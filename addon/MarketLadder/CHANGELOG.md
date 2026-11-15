@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.11.0
+- The house allows one full scan per 15 min; a Refresh in between only re-analyses the last scan, which looked like nothing happened. The button now says so: "Re-analyse (scan in 8:12)", counting down, then "Refresh Opportunities" again.
+
 ## 10.10.0
 - Guild live pages arrive every few seconds; each one re-analysed the whole tab, so it sat on "Analysing" and the rows kept reordering. Background updates (Fletch, Quick scan, house closed) now re-analyse at most once every 15 s. A row click and Refresh still update at once.
 
