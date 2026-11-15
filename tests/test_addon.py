@@ -340,6 +340,25 @@ def test_refresh_full_mode_end_to_end():
     assert not g.STARTED and ml.waitNote and ml.result.mode == "Full"
 
 
+def test_fletch_sold24h_replaces_older_history_c24():
+    text = history.render([make_detail(item_id=i, subclass=f"S{i}") for i in (1, 2)], KEY, "eu/2/114", NOW, NOW)
+    lua, g = client(history_text=text)
+    # item 1: Fletch's snapshot is newer than History.lua -> its sold24h wins; item 2: older -> History's c24 stays
+    lua.execute("""FletchMarket = { API_VERSION = 1, GetLadder = function(id)
+        FletchMarketLadder = { key = "EU PvE-Horde" }
+        if id == 1 then return { sold24h = 777, seen = NOW + 60 } end
+        if id == 2 then return { sold24h = 5, seen = NOW - 60 } end end }""")
+    r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)], 2: [(500, 20, 4), (1000, 50, 10)]})).result
+    conf = {o.id: o.conf24 for o in rows(r.list)}
+    assert conf == {1: 777, 2: 300}
+    assert g.MarketLadderHistory["items"][1].c24 == 300  # the loaded history itself is untouched
+    # another realm-faction's ladders are ignored
+    lua.execute('FletchMarket.GetLadder = function() FletchMarketLadder = { key = "EU PvE-Alliance" }; return { sold24h = 1, seen = NOW + 60 } end; FletchMarketLadder = nil')
+    g.MarketLadder.Analyze()
+    lua.eval("flush")()
+    assert {o.id: o.conf24 for o in rows(g.MarketLadder.result.list)} == {1: 300, 2: 300}
+
+
 def test_refresh_live_only_and_gold_cap():
     lua, g = client(money=70_000)  # 7g on hand, 6g reserve -> 1g budget
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]})).result

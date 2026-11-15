@@ -197,6 +197,31 @@ local function FletchCheck(o, key, ladderAt, now)
     end
 end
 
+-- Fletch Market's ladders (Blackwater snapshots, refreshed by Fletch every few hours): their sold24h is Blackwater's
+-- confirmed_24h, so a newer one replaces History.lua's c24. Only c24: the other history fields are not in Fletch's file.
+-- -> FletchMarket.GetLadder for this realm-faction, or nil
+local function FletchLadders(key)
+    local FM = rawget(_G, "FletchMarket")
+    if not (type(FM) == "table" and (tonumber(FM.API_VERSION) or 0) >= 1 and type(FM.GetLadder) == "function") then return nil end
+    pcall(FM.GetLadder, 0)  -- loads the load-on-demand FletchMarket_Ladder
+    local L = rawget(_G, "FletchMarketLadder")
+    if type(L) ~= "table" or L.key ~= key then return nil end
+    return FM.GetLadder
+end
+
+-- h with c24 from Fletch when its snapshot is newer than History.lua's; a copy, H.items is never changed
+local function FreshSales(getLadder, id, h, histAt)
+    if not (getLadder and histAt) then return h end
+    local ok, f = pcall(getLadder, id)
+    if not (ok and type(f) == "table") then return h end
+    local sold, seen = Num(f.sold24h), Num(f.seen)
+    if not (sold and seen and seen > histAt) then return h end
+    local c = {}
+    for k, v in pairs(h) do c[k] = v end
+    c.c24 = sold
+    return c
+end
+
 ------------------------------------------------------------------------
 -- Analysis: the ladder through the engine, a slice a frame
 ------------------------------------------------------------------------
@@ -220,7 +245,9 @@ function ML.Analyze()
     -- Full: the items Blackwater has history for. Live-Only: every item on the ladder at or under the per-item cap.
     local items = {}
     if H then
+        local getLadder = FletchLadders(key)
         for id, h in pairs(H.items) do
+            h = FreshSales(getLadder, id, h, H.at)
             items[#items + 1] = { id = id, name = h.nm or lad.names[id], class = h.cl, subclass = h.sc, vendor = h.v,
                 stackable = h.st, ladder = lad.ladders[id] or {}, h = h,
                 own = lad.own and (lad.own[id] or {}) or nil, cut = lad.cut and lad.cut[id], nown = lad.nown and lad.nown[id],

@@ -10,6 +10,7 @@
 | Gold on hand | `GetMoney()` | budget = min(14 g, gold − 6 g reserve) |
 | Item facts for Live-Only | `C_Item.GetItemInfo` (vendor price, class, stack size) | nil until the client cached the item |
 | Blackwater history | **no HTTP in addons**; it rides in the Fletch package: every Fletch release carries a fresh `History.lua` (`scripts/publish_addon.py`), WoW loads it at login or `/reload` | history is as old as the file was at the last login; there is no live link between the PC and the game |
+| Fresher 24 h sales | `FletchMarket.GetLadder(id).sold24h` (= Blackwater `confirmed_24h`, Fletch refreshes it every few hours) replaces `c24` when its snapshot is newer than `History.lua` and the realm-faction matches (`MarketLadder.lua: FreshSales`, Lua only) | only `c24`: p24, 7-day, removed/new, trend and cv are not in Fletch's file and stay as old as `History.lua` |
 
 Not used, by design: memory reading, packet capture, client changes, automatic buying or posting.
 

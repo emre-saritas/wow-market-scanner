@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.1.0
+- 24h sales come from Fletch Market's newer auction snapshots when they are fresher than the bundled history, so demand stays current between releases.
+
 ## 10.0.0
 - Same as 1.2.1: replaces 9.9.9, an old build published by mistake. Versions continue from 10.x.
 
