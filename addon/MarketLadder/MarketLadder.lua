@@ -611,9 +611,19 @@ local function AutoAnalyze()
 end
 
 -- (any state but busy: a "failed" Refresh message must not block the guild's updates)
+-- Background updates (guild pages arrive every few seconds) are coalesced: one analysis per RECHECK_GAP at most,
+-- else the tab never leaves "Analysing" and its rows keep reordering. Clicks and Refresh still analyse at once.
+local RECHECK_GAP, lastRecheck, queued = 15, 0, false
 local function Recheck()
     if not ML.result then return AutoAnalyze() end
-    if not Busy() then ML.Analyze() end
+    if queued then return end
+    queued = true
+    C_Timer.After(math.max(1, lastRecheck + RECHECK_GAP - time()), function()
+        queued = false
+        if Busy() then return end
+        lastRecheck = time()
+        ML.Analyze()
+    end)
 end
 
 local function Hook(_, event)

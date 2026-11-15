@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.10.0
+- Guild live pages arrive every few seconds; each one re-analysed the whole tab, so it sat on "Analysing" and the rows kept reordering. Background updates (Fletch, Quick scan, house closed) now re-analyse at most once every 15 s. A row click and Refresh still update at once.
+
 ## 10.9.0
 - Full scan read fix: auctions of items whose data was not loaded yet were dropped or counted as one unit, so a click's live check showed more units and the row disappeared. Those rows are now read again once the item loads (up to 5 s); the chat says how many waited.
 
