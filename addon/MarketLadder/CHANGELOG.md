@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.4.0
+- Guild live ladders: when you or a guild member opens an item's page at the auction house, Fletch Market shares it and the Opportunities tab updates that item at once - no Refresh, no /reload. A fresh page can turn an old scan's WATCH into a BUY.
+- The row details say whose page it came from.
+
 ## 10.3.0
 - First time with no scan of your own: the Opportunities tab fills from Fletch Market's auction data right after login. These are snapshots, so nothing is BUY until you Refresh at the auction house.
 

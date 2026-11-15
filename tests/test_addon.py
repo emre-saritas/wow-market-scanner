@@ -346,14 +346,14 @@ def test_fletch_sold24h_replaces_older_history_c24():
     # item 1: Fletch's snapshot is newer than History.lua -> its sold24h wins; item 2: older -> History's c24 stays
     lua.execute("""FletchMarket = { API_VERSION = 1, GetLadder = function(id)
         FletchMarketLadder = { key = "EU PvE-Horde" }
-        if id == 1 then return { sold24h = 777, seen = NOW + 60 } end
-        if id == 2 then return { sold24h = 5, seen = NOW - 60 } end end }""")
+        if id == 1 then return { source = "blackwater", sold24h = 777, seen = NOW + 60 } end
+        if id == 2 then return { source = "blackwater", sold24h = 5, seen = NOW - 60 } end end }""")
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)], 2: [(500, 20, 4), (1000, 50, 10)]})).result
     conf = {o.id: o.conf24 for o in rows(r.list)}
     assert conf == {1: 777, 2: 300}
     assert g.MarketLadderHistory["items"][1].c24 == 300  # the loaded history itself is untouched
     # another realm-faction's ladders are ignored
-    lua.execute('FletchMarket.GetLadder = function() FletchMarketLadder = { key = "EU PvE-Alliance" }; return { sold24h = 1, seen = NOW + 60 } end; FletchMarketLadder = nil')
+    lua.execute('FletchMarket.GetLadder = function() FletchMarketLadder = { key = "EU PvE-Alliance" }; return { source = "blackwater", sold24h = 1, seen = NOW + 60 } end; FletchMarketLadder = nil')
     g.MarketLadder.Analyze()
     lua.eval("flush")()
     assert {o.id: o.conf24 for o in rows(g.MarketLadder.result.list)} == {1: 300, 2: 300}
@@ -386,6 +386,30 @@ def test_first_load_uses_fletch_ladders():
     # a real scan replaces it
     ml = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]}))
     assert ml.result.source is None and ml.result.ladder_at == TS
+
+
+def test_guild_live_ladder_replaces_an_old_scan():
+    text = history.render([make_detail(item_id=i, subclass=f"S{i}") for i in (1, 2, 3)], KEY, "eu/2/114", NOW, NOW)
+    # our scan is an hour old; we have a listing of our own on item 3
+    saved = ('MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 30, own = { [3] = "900:5:1" }, items = {'
+             ' [1] = "500:20:4;1000:50:10", [2] = "500:20:4;1000:50:10", [3] = "500:20:4;1000:50:10" } } }')
+    lua, g = client(history_text=text + "\n" + saved)
+    lua.execute("""FletchMarketLadder = { key = "EU PvE-Horde", items = {} }
+    local steps = { { price = 500, units = 20, listings = 4, own = 0 }, { price = 1000, units = 50, listings = 10, own = 10 } }
+    FletchMarket = { API_VERSION = 1, GetLadder = function(id)
+        if id == 1 then return { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true, ladder = steps } end
+        if id == 2 then return { source = "live", from = "you", seen = NOW - 60, complete = false, ladder = steps } end
+        if id == 3 then return { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true, ladder = steps } end end }""")
+    lua.eval("flush")()
+    o = {o.id: o for o in rows(g.MarketLadder.result.list)}
+    # item 1: Ali's minute-old page -> current competition, the old scan no longer blocks a BUY
+    assert o[1].ladder_at == TS - 60 and o[1].live_from == "Ali-Realm" and o[1].competing_status == "CURRENT"
+    assert "ladder_unverified" not in list(o[1].rejections.values())
+    # item 2: your own page -> your 10 units at 1000 are yours, not buyable; cut just past the dearest (incomplete)
+    assert o[2].live_from == "you" and o[2].ladder_at == TS - 60
+    assert o[1].supply == 70 and o[2].supply == 60
+    # item 3: your listing would sit in Ali's ladder as buyable -> the old scan is kept
+    assert o[3].live_from is None and o[3].ladder_at == TS - 3600
 
 
 def test_refresh_live_only_and_gold_cap():

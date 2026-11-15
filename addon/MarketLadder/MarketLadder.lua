@@ -197,24 +197,61 @@ local function FletchCheck(o, key, ladderAt, now)
     end
 end
 
--- Fletch Market's ladders (Blackwater snapshots, refreshed by Fletch every few hours): their sold24h is Blackwater's
--- confirmed_24h, so a newer one replaces History.lua's c24. Only c24: the other history fields are not in Fletch's file.
+-- Fletch Market's ladders: the newest of a guild member's live item page ("live", addon messages, seconds old) and
+-- Blackwater's snapshot ("blackwater", refreshed by Fletch about hourly). sold24h is Blackwater's confirmed_24h.
 -- -> FletchMarket.GetLadder for this realm-faction, or nil
 local function FletchLadders(key)
     local FM = rawget(_G, "FletchMarket")
     if not (type(FM) == "table" and (tonumber(FM.API_VERSION) or 0) >= 1 and type(FM.GetLadder) == "function") then return nil end
     pcall(FM.GetLadder, 0)  -- loads the load-on-demand FletchMarket_Ladder
     local L = rawget(_G, "FletchMarketLadder")
-    if type(L) ~= "table" or L.key ~= key then return nil end
+    if type(L) == "table" and L.key ~= key then return nil end
     return FM.GetLadder
 end
 
--- h with c24 from Fletch when its snapshot is newer than History.lua's; a copy, H.items is never changed
+-- a Fletch ladder -> others' levels, the reader's own levels when the reader is you (else nil: not told apart), cut
+local function FromFletch(f)
+    local lv, own = {}, f.from == "you" and {} or nil
+    for _, s in ipairs(f.ladder) do
+        local p, u = Num(s.price), Num(s.units)
+        if p and u then
+            local mine = own and math.min(u, Num(s.own) or 0) or 0
+            if u > mine then lv[#lv + 1] = { p = p, u = u - mine, n = Num(s.listings) or 1 } end
+            if mine > 0 then own[#own + 1] = { p = p, u = mine, n = 1 } end
+        end
+    end
+    local cut = Num(f.cut)
+    -- (more price points than these and the next one unknown: just past the dearest, as an old saved scan)
+    local last = f.ladder[#f.ladder]
+    if not cut and f.complete == false and last and Num(last.price) then cut = last.price + 1 end
+    return lv, own, cut
+end
+
+-- A guild member (or you) opened this item's page after our scan: its ladder replaces the scan's for this item, with
+-- its own stamp, as a click's live check does (ML.Check). Kept out when your scan shows listings of yours on the item:
+-- another reader's ladder counts them as buyable.
+local function LiveLadder(get, it, ladAt)
+    local ok, f = pcall(get, it.id)
+    if not (ok and type(f) == "table" and f.source == "live" and type(f.ladder) == "table") then return end
+    local seen = Num(f.seen)
+    if not seen or seen <= (it.at or ladAt or 0) then return end
+    if f.from ~= "you" and it.own and #it.own > 0 then return end
+    local lv, own, cut = FromFletch(f)
+    it.ladder, it.cut, it.nown, it.at, it.from = lv, cut, nil, seen, f.from
+    if own then it.own = own elseif it.own then it.own = {} end
+end
+
+-- h with c24 from Fletch when Blackwater's snapshot behind it is newer than History.lua's; a copy, H.items unchanged
 local function FreshSales(getLadder, id, h, histAt)
     if not (getLadder and histAt) then return h end
     local ok, f = pcall(getLadder, id)
     if not (ok and type(f) == "table") then return h end
     local sold, seen = Num(f.sold24h), Num(f.seen)
+    if f.source ~= "blackwater" then  -- (a live ladder's time is not the sales' time: the snapshot's is in the file)
+        local L = rawget(_G, "FletchMarketLadder")
+        local e = type(L) == "table" and type(L.items) == "table" and L.items[id] or nil
+        seen = type(e) == "table" and Num(e.t) or nil
+    end
     if not (sold and seen and seen > histAt) then return h end
     local c = {}
     for k, v in pairs(h) do c[k] = v end
@@ -222,8 +259,8 @@ local function FreshSales(getLadder, id, h, histAt)
     return c
 end
 
--- First load (no full scan of ours yet): Fletch's ladders stand in for one. Blackwater snapshots, so at least an
--- hour old: competition stays UNKNOWN and nothing can be BUY until a Refresh. Your own listings are not told apart.
+-- First load (no full scan of ours yet): Fletch's ladders stand in for one, stamped with the oldest snapshot (live
+-- ones get their own stamp through LiveLadder). Blackwater's are an hour old or more: competition UNKNOWN, no BUY.
 local function FletchScan(key)
     local get, FM = FletchLadders(key), rawget(_G, "FletchMarket")
     if not (get and type(FM.GetLadderItems) == "function") then return nil end
@@ -233,13 +270,8 @@ local function FletchScan(key)
     for _, id in ipairs(ids) do
         local okL, f = pcall(get, id)
         if okL and type(f) == "table" and type(f.ladder) == "table" then
-            local l = {}
-            for _, s in ipairs(f.ladder) do
-                local p, u = Num(s.price), Num(s.units)
-                if p and u then l[#l + 1] = { p = p, u = u, n = Num(s.listings) or 1 } end
-            end
-            ladders[id] = l
-            if #l >= MAX_LEVELS then cut[id] = l[#l].p + 1 end  -- Fletch keeps 40 levels, like our scan
+            local lv, _, c = FromFletch(f)
+            ladders[id], cut[id] = lv, c
             local t = Num(f.seen)
             if t and (not at or t < at) then at = t end  -- the oldest snapshot: the conservative stamp
         end
@@ -270,8 +302,8 @@ function ML.Analyze()
 
     -- Full: the items Blackwater has history for. Live-Only: every item on the ladder at or under the per-item cap.
     local items = {}
+    local getLadder = FletchLadders(key)
     if H then
-        local getLadder = FletchLadders(key)
         for id, h in pairs(H.items) do
             h = FreshSales(getLadder, id, h, H.at)
             items[#items + 1] = { id = id, name = h.nm or lad.names[id], class = h.cl, subclass = h.sc, vendor = h.v,
@@ -290,6 +322,7 @@ function ML.Analyze()
             end
         end
     end
+    if getLadder then for _, it in ipairs(items) do LiveLadder(getLadder, it, lad.at) end end
     local opps, i = {}, 0
     local function Slice()
         if myGen ~= gen then return end
@@ -297,7 +330,7 @@ function ML.Analyze()
         while i < stop do
             i = i + 1
             local ok, o = pcall(E.Analyze, items[i], cfg, ctx)
-            if ok then FletchCheck(o, key, items[i].at or lad.at, now); opps[#opps + 1] = o end
+            if ok then o.live_from = items[i].from; FletchCheck(o, key, items[i].at or lad.at, now); opps[#opps + 1] = o end
         end
         ML.progress = { "Analysing", i, #items }
         Changed()

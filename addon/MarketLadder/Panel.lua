@@ -433,6 +433,7 @@ local function Build(page)
         local res = ML.result
         local src = res and res.ladder_at and ((res.source == "Fletch" and "Fletch Market " or "XE scan ") .. Clock(res.ladder_at) .. ", " .. Age(res.ladder_at)) or "UNKNOWN"
         local c = ML.checks and ML.checks[o.id]
+        if o.live_from and o.ladder_at then src = "Live, " .. (o.live_from == "you" and "your" or (tostring(o.live_from) .. "'s")) .. " item page " .. Clock(o.ladder_at) .. ", " .. Age(o.ladder_at) end
         if c and c.state == "searching" then src = Tok("dim", "checking live...")
         elseif c and c.state == "done" then src = "Live check " .. Clock(c.at) .. ", " .. Age(c.at)
         elseif c and c.state == "failed" then src = src .. Tok("warning", " (live check failed)") end
