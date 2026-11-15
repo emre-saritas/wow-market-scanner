@@ -2,7 +2,7 @@
 -- files untouched), drawn with XE's own UI kit (NS.UI: its themes, rows, captions, scroll, money) so it reads as
 -- part of XE. Three parts, top to bottom:
 --   Market status: realm, scan / history age, analysed, gold, BUY count, the Refresh button, a progress bar
---   Opportunities: top 5 (Show more: up to 30, scrolled). Wide: every column. Narrow (XE's 520 window, a small
+--   Opportunities: pages of 5 (more when the detail is folded), caption click sorts, right-click filters. Wide: every column. Narrow (XE's 520 window, a small
 --     UI Scale): Buy, Target and ROI leave the table for the detail, so the item name stays readable.
 --   Detail: the verdict line, Trade plan | Market analysis, then the engine's own reasons, risks and missing data
 -- The panel shows what the engine decided; it computes no decision, risk or confidence of its own. It never buys:
@@ -35,6 +35,9 @@ local DEC_RAIL = { BUY = "ok", WATCH = "warn", AVOID = "danger" }
 -- favourable / neutral / unfavourable, the same three colours for both metrics
 local RISK_TOKEN = { LOW = "good", MEDIUM = "dim", HIGH = "warning" }
 local CONF_TOKEN = { HIGH = "good", MEDIUM = "dim", LOW = "warning" }
+-- right-click filters: the values a caption cycles through (then off)
+local FILTER = { risk = { "LOW", "MEDIUM", "HIGH", "UNKNOWN" }, conf = { "HIGH", "MEDIUM", "LOW", "UNKNOWN" }, dec = { "BUY", "WATCH", "CHECK" } }
+local RANK = { LOW = 1, MEDIUM = 2, HIGH = 3, AVOID = 1, CHECK = 2, WATCH = 3, BUY = 4 }
 -- the engine's rule categories, most important first (wow_market/scan.py REJECTION_ORDER), in plain words
 local ORDER = { "no_ladder", "no_sales", "no_plan", "stale_data", "roi", "min_profit", "liquidity", "trend",
     "deposit_risk", "rare_buyer", "no_history", "ladder_unverified", "ladder_truncated", "correlated", "budget", "rank" }
@@ -168,7 +171,7 @@ local function TipZone(parent, over, lines)
 end
 
 local function Build(page)
-    local P = { rows = {}, shown = nil, selected = nil, more = false, wide = true, V = V }
+    local P = { rows = {}, shown = nil, selected = nil, page = 1, per = TOP_N, sort = nil, filter = {}, folded = false, wide = true, V = V }
 
     -- an opaque face: nothing of the house's own page or XE's shows through
     local bg = page:CreateTexture(nil, "BACKGROUND", nil, -8)
@@ -241,26 +244,63 @@ local function Build(page)
     band:SetHeight(20)
     P.banner = UI.Text(band, "body", "textHi")
     P.banner:SetPoint("LEFT", band, "LEFT", M.pad, 0)
-    P.moreBtn = UI.Button(band, "Show more", nil, true)
-    P.moreBtn:SetPoint("RIGHT", band, "RIGHT", -M.pad, 0)
-    P.moreBtn:SetScript("OnClick", function() P.more = not P.more; P.Table(true) end)
-    P.banner:SetPoint("RIGHT", P.moreBtn, "LEFT", -8, 0)
+    -- the pager: < 1 / 3 >, pages of as many rows as the list has room for
+    P.next = UI.Button(band, ">", nil, true)
+    P.next:SetPoint("RIGHT", band, "RIGHT", -M.pad, 0)
+    P.next:SetScript("OnClick", function() P.Page(1) end)
+    P.pageTxt = UI.Text(band, "small", "dim")
+    P.pageTxt:SetPoint("RIGHT", P.next, "LEFT", -6, 0)
+    P.prev = UI.Button(band, "<", nil, true)
+    P.prev:SetPoint("RIGHT", P.pageTxt, "LEFT", -6, 0)
+    P.prev:SetScript("OnClick", function() P.Page(-1) end)
+    function P.Page(d) P.page = P.page + d; P.Table(true) end
+    P.banner:SetPoint("RIGHT", P.prev, "LEFT", -8, 0)
     P.banner:SetJustifyH("LEFT")
     P.banner:SetWordWrap(false)
 
     P.caps = UI.Caps(page, { name = "Item", icon = true, cols = COLS })
     P.caps:SetPoint("TOPLEFT", band, "BOTTOMLEFT", 0, -2)
     P.caps:SetPoint("RIGHT", page, "RIGHT", -(M.scrollW + 2), 0)
-    -- what the less obvious captions mean
-    TipZone(P.caps, P.caps.cols.cost, { "Cost", "What the planned quantity costs at the listed prices: the gold you put in." })
-    TipZone(P.caps, P.caps.cols.comp, { "Competition", "Units at or below the target price after your purchase (other players' plus your existing listings), from the live in-game scan. UNKNOWN when the scan is too old to count them, >= when the target is past the saved price ladder. Not the same as everything listed." })
-    TipZone(P.caps, P.caps.cols.risk, { "Risk", "Price, liquidity and capital-loss risk of the plan (the engine's risk score)." })
-    TipZone(P.caps, P.caps.cols.conf, { "Confidence", "How far the data can be trusted: freshness, verification and source (in-game scan, Blackwater history)." })
+    -- what the less obvious captions mean; every caption sorts on a click, Risk / Conf. / Decision filter on a right-click
+    local CAP_TIP = {
+        cost = "What the planned quantity costs at the listed prices: the gold you put in.",
+        comp = "Units at or below the target price after your purchase (other players' plus your existing listings), from the live in-game scan. UNKNOWN when the scan is too old to count them, >= when the target is past the saved price ladder. Not the same as everything listed.",
+        risk = "Price, liquidity and capital-loss risk of the plan (the engine's risk score).",
+        conf = "How far the data can be trusted: freshness, verification and source (in-game scan, Blackwater history).",
+    }
+    function P.Caption()
+        for _, c in ipairs(COLS) do
+            local s = string.upper(c.label)
+            if P.filter[c.key] then s = s .. ":" .. P.filter[c.key]:sub(1, 3) end
+            if P.sort and P.sort.key == c.key then s = s .. (P.sort.desc and " v" or " ^") end
+            P.caps.cols[c.key]:SetText(s)
+        end
+    end
+    for _, c in ipairs(COLS) do
+        local L = { c.label }
+        if CAP_TIP[c.key] then L[2] = CAP_TIP[c.key] end
+        L[#L + 1] = Tok("dim", "Click: sort (high first, low first, off)." .. (FILTER[c.key] and "  Right-click: show only one value." or ""))
+        local z = TipZone(P.caps, P.caps.cols[c.key], L)
+        z:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+        z:SetScript("OnClick", function(_, button)
+            if button == "RightButton" then P.Filter(c.key) else P.Sort(c.key) end
+        end)
+    end
+    function P.Sort(key)
+        local s = P.sort
+        P.sort = (not s or s.key ~= key) and { key = key, desc = true } or s.desc and { key = key, desc = false } or nil
+        P.page = 1; P.Caption(); P.Table(true)
+    end
+    -- next value of the column's list, after the last one: no filter
+    function P.Filter(key)
+        local vals, cur, nxt = FILTER[key], P.filter[key], nil
+        if not vals then return end
+        if not cur then nxt = vals[1] else for i, v in ipairs(vals) do if v == cur then nxt = vals[i + 1] end end end
+        P.filter[key] = nxt
+        P.page = 1; P.Caption(); P.Table(true)
+    end
     P.list = UI.Scroll(page)
     P.list.step = ROW_H * 2
-    P.list:SetPoint("TOPLEFT", P.caps, "BOTTOMLEFT", 0, 0)
-    P.list:SetPoint("RIGHT", page, "RIGHT", 0, 0)
-    P.list:SetHeight(ROW_H * TOP_N)
     P.empty = UI.Text(P.list.content, "body", "dim")
     P.empty:SetPoint("TOPLEFT", P.list.content, "TOPLEFT", M.pad, -8)
     P.empty:SetPoint("RIGHT", P.list.content, "RIGHT", -M.pad, 0)
@@ -341,12 +381,29 @@ local function Build(page)
     ------------------------------------------------------------------
     -- Detail
     ------------------------------------------------------------------
-    local div = UI.Divider(page)
-    div:SetPoint("TOPLEFT", P.list, "BOTTOMLEFT", 0, -4)
-    div:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+    -- XE's own fold header: folded, the detail hides and the list takes its room (more rows per page)
+    P.dHead = UI.SectionHeader(page, { fold = true, cols = {} })
+    P.dHead:SetTitle("Details")
     P.detail = UI.Scroll(page)
-    P.detail:SetPoint("TOPLEFT", div, "BOTTOMLEFT", 0, -4)
+    P.detail:SetPoint("TOPLEFT", P.dHead, "BOTTOMLEFT", 0, -4)
     P.detail:SetPoint("BOTTOMRIGHT", page, "BOTTOMRIGHT", 0, 4)
+    function P.Fold(folded)
+        P.folded = folded
+        P.list:ClearAllPoints(); P.dHead:ClearAllPoints()
+        P.list:SetPoint("TOPLEFT", P.caps, "BOTTOMLEFT", 0, 0)
+        P.list:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+        if folded then
+            P.dHead:SetPoint("BOTTOMLEFT", page, "BOTTOMLEFT", 0, 4)
+            P.list:SetPoint("BOTTOM", P.dHead, "TOP", 0, 4)
+        else
+            P.list:SetHeight(ROW_H * TOP_N)
+            P.dHead:SetPoint("TOPLEFT", P.list, "BOTTOMLEFT", 0, -4)
+        end
+        P.dHead:SetPoint("RIGHT", page, "RIGHT", 0, 0)
+        P.detail:SetShown(not folded)
+    end
+    P.dHead.onToggle = function(folded) P.Fold(folded); P.Table(true) end
+    P.Fold(false)
     local dc = P.detail.content
     P.dTitle = UI.Text(dc, "head", "textHi")
     P.dTitle:SetPoint("TOPLEFT", dc, "TOPLEFT", M.pad, -4)
@@ -426,7 +483,12 @@ local function Build(page)
         Place(P.caps)
         for _, r in ipairs(P.rows) do Place(r) end
     end
-    P.list:HookScript("OnSizeChanged", function(_, w) P.Resize(w) end)
+    P.list:HookScript("OnSizeChanged", function(_, w, h)
+        P.Resize(w)
+        -- (folded or unfolded: the page holds the rows that fit, never fewer than the top 5)
+        local per = math.max(TOP_N, math.floor((h or 0) / ROW_H))
+        if per ~= P.per then P.per = per; P.Table(true) end
+    end)
 
     local function Fill(s, list)
         for i, kv in ipairs(list) do
@@ -654,15 +716,50 @@ local function Build(page)
         local fresh = res ~= P.shown
         P.shown = res
         local all = res and res.list or {}
-        local view, isCheck = {}, {}
-        for i = 1, P.more and #all or math.min(TOP_N, #all) do view[i] = all[i] end
+        local isCheck, rows = {}, {}
+        for _, o in ipairs(all) do rows[#rows + 1] = o end
         -- (under them: items the Quick scan saw cheaper since the full scan - a click checks them live)
-        for _, o in ipairs(res and res.check or {}) do view[#view + 1] = o; isCheck[o] = true end
+        for _, o in ipairs(res and res.check or {}) do rows[#rows + 1] = o; isCheck[o] = true end
+        -- the caption filters, then the caption sort (ties and the default: the engine's order)
+        local ft = P.filter
+        local val = {
+            dec = function(o) return isCheck[o] and "CHECK" or o.decision end, risk = V.Risk, conf = V.Conf,
+        }
+        local list, at = {}, {}
+        for _, o in ipairs(rows) do
+            local ok = true
+            for key, want in pairs(ft) do if val[key](o) ~= want then ok = false end end
+            if ok then list[#list + 1] = o; at[o] = #list end
+        end
+        local s = P.sort
+        if s then
+            local planned = function(o) return (o.quantity or 0) > 0 end
+            local key = function(o)
+                local k = s.key
+                if k == "dec" or k == "risk" or k == "conf" then return RANK[val[k](o)] end
+                if k == "target" then return o.target end
+                if k == "comp" then return o.competing end
+                if not planned(o) then return nil end
+                return ({ buy = o.max_buy, qty = o.quantity, cost = o.cost, net = o.net, roi = o.roi })[k]
+            end
+            table.sort(list, function(a, b)
+                local x, y = key(a), key(b)
+                if x == y or (x == nil and y == nil) then return at[a] < at[b] end
+                if x == nil or y == nil then return y == nil end  -- (no value: last either way)
+                if s.desc then return x > y end
+                return x < y
+            end)
+        end
+        -- the page: P.per rows (the room the list has)
+        local pages = math.max(1, math.ceil(#list / P.per))
+        P.page = math.max(1, math.min(P.page, pages))
+        local view = {}
+        for i = (P.page - 1) * P.per + 1, math.min(#list, P.page * P.per) do view[#view + 1] = list[i] end
         local n = #view
         -- keep the picked item; else the first row
         if fresh then
             local keep = false
-            for i = 1, n do if view[i].id == P.selected then keep = true end end
+            for _, o in ipairs(list) do if o.id == P.selected then keep = true end end
             -- (an item you just checked live stays selected even when it left the list: the detail says so)
             if not keep and not (ML.checks and ML.checks[P.selected]) then P.selected = view[1] and view[1].id or nil end
         end
@@ -684,10 +781,19 @@ local function Build(page)
         P.list:SetContentHeight(math.max(1, n) * ROW_H)
 
         -- the line above the table
-        local more = #all > TOP_N
-        P.moreBtn:SetShown(more)
-        if more then P.moreBtn:SetText(P.more and "Top 5" or ("Show more (" .. #all .. ")")) end
-        if not res then
+        local paged = pages > 1
+        P.prev:SetShown(paged); P.next:SetShown(paged); P.pageTxt:SetShown(paged)
+        if paged then
+            P.prev:SetEnabled(P.page > 1); P.next:SetEnabled(P.page < pages)
+            P.pageTxt:SetText(P.page .. " / " .. pages)
+        end
+        P.dHead:SetTitle("Details", P.folded and (P.selected and Find(P.selected) or {}).name or nil)
+        if next(ft) then
+            local f = {}
+            for _, c in ipairs(COLS) do if ft[c.key] then f[#f + 1] = c.label .. " " .. ft[c.key] end end
+            P.banner:SetText(Tok("accent", "Filter: " .. table.concat(f, ", ")) .. Tok("dim", string.format("  %d of %d rows (right-click a caption to change)", #list, #rows)))
+            P.empty:SetText(#list > 0 and "" or "No row matches the filter: right-click the caption to change it.")
+        elseif not res then
             P.banner:SetText("")
             P.empty:SetText("Press Refresh Opportunities at the auction house: XE scans the house, then the best 5 flips are listed here.")
         elseif res.counts.BUY == 0 then

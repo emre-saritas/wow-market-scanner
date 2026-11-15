@@ -492,9 +492,27 @@ def test_panel_draws_results_and_keeps_the_selection():
     g.XEQoL.Auction.READY, g.NOW = True, TS + 1
     full_scan(lua, g, auctions(ladders))
     assert P.selected == res.top[3].id and same(P.shown, g.MarketLadder.result)
-    # show more, and XE Buy searched for the picked item (nothing bought)
-    P.more = True
-    P.Table(True)
+    # page 2 of 2 (5 rows a page), then sort and filter by caption
+    P.Page(1)
+    assert P.page == 2 and P.rows[3].o is not None and P.rows[3].o.id == res["list"][8].id
+    P.Page(1)
+    assert P.page == 2  # clamped
+    P.Sort("net")
+    nets = [P.rows[i].o.net for i in range(1, 6)]
+    assert P.page == 1 and nets == sorted(nets, reverse=True)
+    P.Sort("net")
+    assert not P.sort.desc and [P.rows[i].o.net for i in range(1, 6)] == sorted(nets)
+    P.Sort("net")
+    assert P.sort is None
+    P.Filter("dec")
+    assert P.filter.dec == "BUY" and all(P.rows[i].o.decision == "BUY" for i in range(1, 6))
+    P.Filter("dec")
+    assert P.filter.dec == "WATCH" and P.rows[1].o.decision == "WATCH"
+    P.Filter("dec"); P.Filter("dec")
+    assert P.filter.dec is None
+    P.dHead.onToggle(True)  # fold the detail: no error, the list keeps its rows
+    assert P.folded and P.detail is not None
+    # XE Buy searched for the picked item (nothing bought)
     P.ShowInXE()
     assert g.SHOWN == "prices" and g.SEARCHED == f"Item {res.top[3].id}"
 

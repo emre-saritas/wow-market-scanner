@@ -1,5 +1,10 @@
 # Changelog
 
+## 10.15.0
+- The opportunities list has pages (< 1 / 3 >) instead of Show more: 5 rows a page, more when the detail is folded.
+- Click a column caption to sort by it (high first, low first, off); right-click Risk, Conf. or Decision to show only one value (the line above the table says what is filtered).
+- The detail under the list is a fold header (Details): folded, the list takes its room.
+
 ## 10.14.0
 - No click per CHECK row: when a Quick scan ends, its cheaper items are checked live one after another by themselves (the status line counts them). If the house does not answer an automatic search, it stops and says so - the CHECK rows stay to click. On a client where XE found the house wants a click per search, nothing runs by itself.
 
