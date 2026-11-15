@@ -1,11 +1,12 @@
 """Scan pipeline: fetch fresh candidates and details, analyse, allocate, build the JSON report."""
 
 import asyncio
-from dataclasses import asdict
+from collections import Counter
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 
 from .allocator import allocate
-from .analyzer import Decision, ScanConfig, analyze
+from .analyzer import QUICK_FLIP, QUICK_FLIP_MIN_ROI, Decision, ScanConfig, analyze
 from .client import BASE_URL, BlackwaterClient, BlackwaterError
 from .ingame import InGameData
 from .models import ListEntry
@@ -19,6 +20,11 @@ REJECTION_ORDER = [
     "deposit_risk", "rare_buyer", "real_sales", "own_results", "no_history", "unconfirmed", "ladder_unverified", "ladder_truncated",
     "correlated", "budget", "rank",
 ]
+# Hard blockers: no buy plan at all, a buy price or competing stock the current data cannot confirm, or an
+# unacceptable loss (deposit_risk; trend only lands here when the drop is over twice the profile's limit).
+# Every other rejection is a soft risk factor; an item whose rejections are all soft is a near miss.
+HARD_REJECTIONS = {"no_ladder", "no_sales", "no_plan", "no_history", "price_mismatch", "unconfirmed", "ladder_unverified",
+                   "ladder_truncated", "stale_data", "deposit_risk", "trend"}
 
 
 async def resolve_market(client: BlackwaterClient, region: str, faction: str, realm: str) -> str:
@@ -29,14 +35,16 @@ async def resolve_market(client: BlackwaterClient, region: str, faction: str, re
     raise BlackwaterError(f"no market found for {region}/{faction}/{realm}")
 
 
-def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -> tuple[list[ListEntry], dict]:
+def pick_candidates(entries: list[ListEntry], max_unit_price: int | None, limit: int | None) -> tuple[list[ListEntry], dict]:
     """Dedupe and keep affordable items with any sales evidence: half the slots go to the highest
     confirmed traded value, the rest to the most confirmed units (cheap but very liquid items).
+    max_unit_price / limit None: no price cap / every eligible item (the in-game history export).
     Returns (candidates, funnel counts)."""
     seen: dict[int, ListEntry] = {}
     for e in entries:
         seen.setdefault(e.item_id, e)
-    affordable = [e for e in seen.values() if e.minimum_ask_copper and e.minimum_ask_copper <= max_unit_price]
+    affordable = [e for e in seen.values() if e.minimum_ask_copper
+                  and (max_unit_price is None or e.minimum_ask_copper <= max_unit_price)]
     ok = [e for e in affordable if (e.confirmed_24h or 0) + (e.possible_24h or 0) > 0]
     funnel = {
         "listed": len(seen),
@@ -44,6 +52,9 @@ def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -
         "dropped_no_sales_evidence": len(affordable) - len(ok),
         "eligible": len(ok),
     }
+    if limit is None:
+        funnel["dropped_detail_limit"] = 0
+        return ok, funnel
     by_value = sorted(ok, key=lambda e: ((e.confirmed_24h or 0) * e.minimum_ask_copper, e.possible_24h or 0), reverse=True)
     by_units = sorted(ok, key=lambda e: (e.confirmed_24h or 0, e.possible_24h or 0), reverse=True)
     picked = {e.item_id: e for e in by_value[: limit // 2]}
@@ -55,11 +66,19 @@ def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -
     return list(picked.values()), funnel
 
 
-async def fetch_details(client: BlackwaterClient, market: str, max_unit_price: int, max_details: int, item_pages: int):
-    """Blackwater's summary, candidates and their details -> (summary, deals_meta, entries, funnel, details, errors)."""
+async def fetch_details(client: BlackwaterClient, market: str, max_unit_price: int | None, max_details: int | None,
+                        item_pages: int | None):
+    """Blackwater's summary, candidates and their details -> (summary, deals_meta, entries, funnel, details, errors).
+    item_pages None: every page of /items (until a short one)."""
     summary = await client.summary(market)
     deals, deals_meta = await client.deals(market)
-    valued = await asyncio.gather(*(client.items(market, sort="value", offset=200 * i) for i in range(item_pages)))
+    if item_pages is None:
+        valued, page = [], None
+        while page is None or len(page) == 200:
+            page = await client.items(market, sort="value", offset=200 * len(valued))
+            valued.append(page)
+    else:
+        valued = await asyncio.gather(*(client.items(market, sort="value", offset=200 * i) for i in range(item_pages)))
     entries = deals + [e for page in valued for e in page]
     candidates, funnel = pick_candidates(entries, max_unit_price, max_details)
     results = await asyncio.gather(*(client.item(market, c.item_id) for c in candidates), return_exceptions=True)
@@ -123,10 +142,13 @@ async def run_scan(
         if own:
             await client.__aexit__(None, None, None)
 
-    picked, others = allocate(
-        details, cfg, now, market_url, top=top, source_time=source_time,
-        ingame=ingame, ingame_max_age_hours=ingame_max_age_hours, real_sales=real_sales, bw_error=bw_error,
-    )
+    def run(c: ScanConfig):
+        return allocate(details, c, now, market_url, top=top, source_time=source_time, ingame=ingame,
+                        ingame_max_age_hours=ingame_max_age_hours, real_sales=real_sales, bw_error=bw_error)
+
+    picked, others = run(cfg)
+    qf_cfg = replace(cfg, profile=QUICK_FLIP, min_roi=QUICK_FLIP_MIN_ROI)
+    qf_picked, qf_others = run(qf_cfg)
 
     age_h = (now - auctions_at).total_seconds() / 3600 if auctions_at else None
     analysed = picked + others
@@ -142,7 +164,11 @@ async def run_scan(
         "rejected_any": {c: n for c in REJECTION_ORDER if (n := sum(c in o.rejections for o in others))},
         "rejected_primary": {c: n for c in REJECTION_ORDER
                              if (n := sum(next((r for r in REJECTION_ORDER if r in o.rejections), None) == c for o in others))},
+        "no_plan_reasons": dict(Counter(o.no_plan_reason for o in others if o.no_plan_reason).most_common()),
+        "hard_blocked": sum(bool(HARD_REJECTIONS & set(o.rejections)) for o in others),
+        "soft_only": sum(bool(o.rejections) and not HARD_REJECTIONS & set(o.rejections) for o in others),
     }
+    near_miss = [o for o in others if o.rejections and not HARD_REJECTIONS & set(o.rejections)]
     ingame_section = (
         ingame.summary(now, ingame_max_age_hours) | {
             "model_vs_own": [
@@ -185,6 +211,20 @@ async def run_scan(
         "theoretical": [asdict(o) for o in theoretical[:top]],  # economics pass, data cannot confirm them now
         "watchlist": [asdict(o) for o in others if o.decision == "WATCH" and o not in theoretical][:10],
         "avoided_top": [asdict(o) for o in others if o.decision == "AVOID"][:5],
+        # passed every hard check, failed only soft risk factors (ROI, profit, liquidity, ...): ranked by rank_value
+        "near_misses": [asdict(o) for o in near_miss[:10]],
+        # QUICK FLIP, reported apart and never the default: lower ROI only with HIGH liquidity and no conservative loss
+        "quick_flip": {
+            "policy": {"min_roi": QUICK_FLIP_MIN_ROI, "min_liquidity": QUICK_FLIP.min_liquidity,
+                       "max_conservative_loss": QUICK_FLIP.max_conservative_loss, "max_downtrend": QUICK_FLIP.max_downtrend},
+            "buy": [asdict(o) for o in qf_picked],
+            "also_main_buy": sorted({o.item_id for o in qf_picked} & {o.item_id for o in picked}),
+            "planned_spend_copper": sum(o.cost for o in qf_picked),
+            "expected_net_profit_copper": sum(o.net_profit for o in qf_picked),
+            "conservative_net_copper": sum(o.scenarios["conservative"].net_profit for o in qf_picked),
+            "rejected_any": {c: n for c in REJECTION_ORDER if (n := sum(c in o.rejections for o in qf_others))},
+            "watch_top": [asdict(o) for o in qf_others if o.decision == "WATCH"][:5],
+        },
         "notes": [
             "Sales counts are Blackwater's inferred auction movements, not confirmed transactions.",
             "Liquidity is a class (HIGH/MEDIUM/LOW/NONE) from coverage = trusted buyers / units ahead of and including ours;"

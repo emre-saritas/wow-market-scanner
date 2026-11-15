@@ -103,6 +103,8 @@ CASES = {
     "kabob_gap": {"ladder": ((200, 87, 9), (300, 20, 2), (309, 200, 10)), "conf": 216, "poss": 165,
                   "vendor": 50, "history": [310] * 72, "usual": 310, "new24": 300, "removed24": 500},
     "undercut": {"conf": 40, "poss": 400, "vendor": 40},
+    # the bigger plan nets more but its conservative case is weaker: base + conservative picks the smaller one
+    "balance": {"ladder": ((300, 20, 4), (800, 60, 4), (850, 50, 10)), "conf": 200, "poss": 300, "vendor": 5},
 }
 
 
@@ -121,6 +123,9 @@ def test_engine_matches_python(name):
             py.net_profit, py.liquidity, py.data_confidence, sorted(py.rejections))
     assert got == want
     assert (o.qty_note or "") == py.quantity_note
+    assert o.no_plan_reason == py.no_plan_reason
+    same = lambda risks: [r for r in risks if not r.startswith("competing units UNKNOWN")]  # worded per source
+    assert same(rows(o.risks)) == same(py.risks)
     assert o.roi == pytest.approx(py.roi) and o.score == pytest.approx(py.score, abs=1e-3)
 
 
@@ -172,12 +177,13 @@ def test_scenario_d_competing_stock():
     lua, E = runtime()
     rest = ltable(lua, [{"p": 49, "u": 400, "n": 1}, {"p": 66, "u": 300, "n": 10}])
     assert E.PickTarget(rest, 200, 10_000, 65) == (65, 400)
-    # demand 500: 400 cheaper + 200 ours does not clear at 65c, so it must undercut the 49c stock -> loss
+    # demand 500: 400 cheaper + 200 ours do not clear at 65c; relisting under the 49c stock is never tried (a loss)
     d = make_detail(ladder=((49, 600, 30), (66, 300, 10)), conf=500, usual=65, history=[65] * 72, vendor=1,
                     new24=0, removed24=500)
     o = E.Analyze(lua_item(lua, d), lua_cfg(E, lua), ctx(lua))
-    # (every quantity from 20 to 200 is checked; none clears above the 49c stock)
-    assert o.max_buy == 49 and o.target < 49 and o.decision == "AVOID" and "no plan of 20-200 units" in o.qty_note
+    # (every quantity from 20 to 200 is checked; at 65c the units ahead of ours are more than the buyers)
+    assert o.max_buy == 49 and o.target == 65 and o.liquidity == "LOW" and o.decision == "AVOID"
+    assert "no plan of 20-200 units" in o.qty_note
     # demand 1500 and a 9800c cap (200 units): 65c clears with the 400 cheaper units counted
     d = make_detail(ladder=((49, 600, 30), (66, 300, 10)), conf=1500, usual=65, history=[65] * 72, vendor=1,
                     new24=0, removed24=1500)
@@ -492,9 +498,27 @@ def test_panel_draws_results_and_keeps_the_selection():
     g.XEQoL.Auction.READY, g.NOW = True, TS + 1
     full_scan(lua, g, auctions(ladders))
     assert P.selected == res.top[3].id and same(P.shown, g.MarketLadder.result)
-    # show more, and XE Buy searched for the picked item (nothing bought)
-    P.more = True
-    P.Table(True)
+    # page 2 of 2 (5 rows a page), then sort and filter by caption
+    P.Page(1)
+    assert P.page == 2 and P.rows[3].o is not None and P.rows[3].o.id == res["list"][8].id
+    P.Page(1)
+    assert P.page == 2  # clamped
+    P.Sort("net")
+    nets = [P.rows[i].o.net for i in range(1, 6)]
+    assert P.page == 1 and nets == sorted(nets, reverse=True)
+    P.Sort("net")
+    assert not P.sort.desc and [P.rows[i].o.net for i in range(1, 6)] == sorted(nets)
+    P.Sort("net")
+    assert P.sort is None
+    P.Filter("dec")
+    assert P.filter.dec == "BUY" and all(P.rows[i].o.decision == "BUY" for i in range(1, 6))
+    P.Filter("dec")
+    assert P.filter.dec == "WATCH" and P.rows[1].o.decision == "WATCH"
+    P.Filter("dec"); P.Filter("dec")
+    assert P.filter.dec is None
+    P.dHead.onToggle(True)  # fold the detail: no error, the list keeps its rows
+    assert P.folded and P.detail is not None
+    # XE Buy searched for the picked item (nothing bought)
     P.ShowInXE()
     assert g.SHOWN == "prices" and g.SEARCHED == f"Item {res.top[3].id}"
 
@@ -581,6 +605,15 @@ def test_v12_watch_only_reasons_in_importance_order():
     order = [r for r in ["Net ROI below minimum", "Net profit below minimum", "Declining market price"] if r in reasons]
     assert reasons[: len(order)] == order and reasons
     assert reasons[0] in P.V.Verdict(o) or reasons[0][1:] in P.V.Verdict(o)
+
+
+def test_no_plan_reason_in_plain_words():
+    lua, g = client()
+    P, _ = panel_with(lua, g, [make_detail(item_id=1)], {1: [(500, 20, 4), (1000, 50, 10)]})
+    E = g.MarketLadderEngine
+    o = E.Analyze(lua_item(lua, make_detail(ladder=((1000, 20, 4),))), lua_cfg(E, lua), ctx(lua))
+    assert o.no_plan_reason == "no_margin"
+    assert rows(P.V.Reasons(o))[0].startswith("No margin: the cheapest listing is at or above")
 
 
 def test_v12_no_opportunities_at_all():

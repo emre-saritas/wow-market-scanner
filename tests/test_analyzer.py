@@ -6,7 +6,8 @@ import pytest
 
 from conftest import MARKET_URL, NOW, make_detail
 
-from wow_market.analyzer import Decision, ScanConfig, analyze, buy_plans, pick_target
+from wow_market.analyzer import Decision, ScanConfig, analyze, buy_plans, deposit_cost, pick_target
+from wow_market.money import net_after_cut
 from wow_market.models import ItemDetail, LadderLevel
 
 CFG = ScanConfig()
@@ -56,10 +57,17 @@ def test_expected_deposit_loss_and_low_liquidity():
     # trusted buyers = 50% of 30 = 15 vs 50 competing + 20 ours -> coverage 0.21; even undercutting the 50
     # (999c, only our 20 ahead) leaves 15/20 = 0.75x, so no price makes it liquid
     o = analyze(make_detail(conf=30, poss=400, vendor=40), CFG, NOW, MARKET_URL)
-    assert o.quantity == 20 and o.target_price == 1000
-    assert round(o.liquidity_coverage, 3) == 0.214 and o.liquidity == "LOW"
-    assert o.net_profit == 19_000 - 10_000 - 126  # one auction of 20: max(1s, 40c*20%*20)=160c, times (1 - 0.214)
-    assert o.decision is Decision.WATCH and "liquidity" in o.rejections
+    # the price search finds the undercut: 20 at 999c, only liquidity fails (0.75x)
+    assert o.quantity == 20 and o.target_price == 999
+    assert round(o.liquidity_coverage, 3) == 0.75 and o.liquidity == "LOW"
+    # only floor(20 * 0.75) = 15 units sell; 5 are held at vendor 40c; 160c deposit lost times (1 - 0.75)
+    assert o.scenarios["base"].units_sold == 15
+    assert o.net_profit == net_after_cut(15 * 999, CFG.ah_fee) + 5 * 40 - 10_000 - 40
+    c = o.scenarios["conservative"]  # same sold/held split, deposits lost on the 5 held units
+    assert c.net_profit == net_after_cut(c.price * 15, CFG.ah_fee) + 5 * 40 - deposit_cost(5, 40, 20, CFG) - 10_000
+    assert o.decision is Decision.WATCH and o.rejections == ["liquidity"]
+    at_1000 = [op for op in o.quantity_options if op["target"] == 1000]
+    assert at_1000 and all(op["coverage"] == 0.214 for op in at_1000)
     assert o.quantity_note.startswith("no plan of 5-20 units passes the risk limits")
 
 
@@ -69,8 +77,51 @@ def test_undercut_target_when_the_demand_target_is_illiquid():
     assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 20, 999, 0)
     assert o.liquidity == "MEDIUM" and o.liquidity_coverage == 1.0
     # 1c lower but no expected deposit loss: the liquid plan also nets most, so nothing bigger was rejected
-    assert o.quantity_note.startswith("20 units at 9s 99c selected: most expected net (89s 81c) of 8 plans")
-    assert o.quantity_options[0]["target"] == 999 and "liquidity" in o.quantity_options[1]["fails"]
+    assert o.quantity_note.startswith("20 units at 9s 99c selected: best base + conservative net (89s 81c / 89s 81c) of 8 plans")
+    assert o.quantity_options[0]["target"] == 999
+    assert all("liquidity" in op["fails"] for op in o.quantity_options if op["target"] == 1000)
+
+
+def test_quantity_picks_best_base_plus_conservative_not_most_base():
+    d = make_detail(ladder=((300, 20, 4), (800, 60, 4), (850, 50, 10)), conf=200, poss=300, vendor=5)
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    chosen = o.quantity_options[0]
+    big = next(op for op in o.quantity_options if op["qty"] == 50 and op["target"] == chosen["target"])
+    assert o.decision is Decision.BUY and o.quantity == 20 and not big["fails"]
+    assert big["net"] > chosen["net"]  # 50 nets most in the base case, but its downside drops more
+    assert big["net"] + big["conservative_net"] < chosen["net"] + chosen["conservative_net"]
+    assert o.quantity_note.startswith("50 units at 8s 49c nets more (1g 3s 27c) but its conservative net is only")
+
+
+def test_no_plan_names_why_no_quantity_and_price_exists():
+    def why(**kw):
+        o = analyze(make_detail(**kw), CFG, NOW, MARKET_URL)
+        assert o.decision is Decision.AVOID and "no_plan" in o.rejections
+        return o.no_plan_reason
+
+    assert why(ladder=((1000, 20, 4),)) == "no_margin"  # cheapest ask = the 1000c reference
+    assert why(conf=2, poss=0) == "thin_demand"  # 2 x 40% of a day's sales is under one unit
+    assert why(ladder=((500, 400, 1), (1000, 50, 10))) == "over_item_cap"  # one 400-unit auction at 5s > 3g
+    healthy = analyze(make_detail(), CFG, NOW, MARKET_URL)
+    assert healthy.quantity and healthy.no_plan_reason is None
+
+
+def test_quick_flip_takes_a_lower_roi_only_on_high_liquidity_without_conservative_loss():
+    from dataclasses import replace
+
+    from wow_market.analyzer import QUICK_FLIP, QUICK_FLIP_MIN_ROI
+
+    qf = replace(CFG, profile=QUICK_FLIP, min_roi=QUICK_FLIP_MIN_ROI)
+    # 8s 50c buy, 9s 99c relist: ~11% ROI, 1500 trusted buyers for our 20 units and no fresh supply (HIGH)
+    liquid = make_detail(ladder=((850, 20, 4), (1000, 50, 10)), conf=3000, new24=0)
+    o = analyze(liquid, CFG, NOW, MARKET_URL)
+    assert o.decision is not Decision.BUY and "roi" in o.rejections  # balanced: under 20%
+    q = analyze(liquid, qf, NOW, MARKET_URL)
+    assert q.decision is Decision.BUY and q.liquidity == "HIGH" and 0.10 <= q.roi < 0.20
+    assert q.scenarios["conservative"].net_profit >= 0
+    # the same margin on MEDIUM liquidity is no quick flip
+    thin = analyze(make_detail(ladder=((850, 20, 4), (1000, 50, 10)), conf=60), qf, NOW, MARKET_URL)
+    assert thin.decision is not Decision.BUY and "liquidity" in thin.rejections
 
 
 def test_deposit_cost_per_auction_with_minimum():
@@ -198,9 +249,10 @@ def test_rockshard_competing_counts_units_left_at_our_buy_price():
     # all cheaper than the 65c target, so they compete; the 66c wall does not.
     d = make_detail(ladder=((49, 600, 3), (66, 2537, 13)), conf=425, poss=6089, history=[78] * 72, usual=78)
     o = analyze(d, CFG, NOW, MARKET_URL, max_cost=200 * 49)
-    assert (o.quantity, o.max_buy_price, o.target_price) == (200, 49, 65)
-    assert o.competing_below_target == 400
-    assert o.liquidity_basis["competing_at_or_below_target"] == 400
+    at_65 = next(op for op in o.quantity_options if op["target"] == 65)
+    assert (at_65["qty"], at_65["max_buy"], at_65["competing"]) == (200, 49, 400)
+    at_78 = next(op for op in o.quantity_options if op["target"] == 78)
+    assert at_78["competing"] == 400 + 2537  # above the 66c wall it competes too
 
 
 def test_old_ladder_makes_competing_unknown():
@@ -214,15 +266,20 @@ KABOB = dict(ladder=((200, 87, 9), (250, 60, 6), (300, 61, 5), (309, 200, 10)), 
              history=[310] * 72, usual=310, new24=300, removed24=500, class_name="Consumable", subclass="Food & Drink")
 
 
-def test_a_kabob_smaller_quantity_does_not_fix_liquidity():
+def test_a_kabob_smaller_quantity_does_not_fix_liquidity_but_a_lower_price_does():
     # 87 at 2s, 121 competing below the 3s 8c target, 216 / 165 inferred sales: 108 trusted buyers
     o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
-    assert o.decision is Decision.WATCH and {"liquidity", "deposit_risk"} <= set(o.rejections)
-    at_308 = [op for op in o.quantity_options if op["target"] == 308 and op["max_buy"] == 200]
-    assert {op["qty"] for op in at_308} >= {27, 36, 45, 72, 87}  # smaller quantities were checked
-    # the 2s units we leave behind still sell before ours: coverage is the same at every size
-    assert len({op["coverage"] for op in at_308}) == 1 and all("liquidity" in op["fails"] for op in at_308)
-    assert o.quantity_note.startswith("no plan of 9-97 units passes the risk limits")
+    # the 2s units we leave behind still sell before ours: at one price every size has the same coverage
+    at_249 = [op for op in o.quantity_options if op["target"] == 249]
+    assert len(at_249) >= 4 and len({op["coverage"] for op in at_249}) == 1
+    # the next undercut up (2s 99c) already has the 2s 50c level ahead of ours: LOW
+    at_299 = next(op for op in o.quantity_options if op["target"] == 299)
+    assert at_299["coverage"] < 1 and "liquidity" in at_299["fails"]
+    # quantity and price searched together: undercutting the 2s 50c level leaves only ours ahead (MEDIUM),
+    # and that pair fails only the 20% ROI minimum (18%)
+    assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.WATCH, 87, 249, 0)
+    assert o.liquidity == "MEDIUM" and o.rejections == ["roi"] and o.scenarios["conservative"].net_profit >= 0
+    assert o.quantity_note.startswith("no plan of 9-97 units passes the risk limits; 87 units at 2s 49c comes closest (ROI 18%)")
 
 
 def test_a_kabob_becomes_buy_only_when_an_undercut_is_liquid():
@@ -232,15 +289,23 @@ def test_a_kabob_becomes_buy_only_when_an_undercut_is_liquid():
     assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 87, 299, 0)
     assert o.liquidity == "MEDIUM" and o.liquidity_coverage >= 1 and o.scenarios["conservative"].net_profit >= 0
     assert o.roi >= CFG.min_roi and o.net_profit >= CFG.min_profit and not o.rejections
-    assert o.quantity_note.startswith("87 units at 3s 8c rejected (liquidity LOW (0.94x)); 87 units at 2s 99c selected")
+    # the illiquid 3s 8c plan no longer nets most once its unsold units are counted
+    assert o.quantity_note.startswith("87 units at 2s 99c selected: best base + conservative net")
 
 
-def test_b_dynamite_downtrend_survives_a_smaller_quantity():
-    # 50 units: healthy book, but the lowest ask fell 15% (beyond the 10% balanced limit)
+def test_b_dynamite_moderate_downtrend_is_priced_into_the_conservative_case():
+    # the lowest ask fell 15% (between the 10% balanced limit and twice it): not a rejection by itself; the target is
+    # capped by the last 24h's asks (8s 50c) and the conservative case assumes another 15% fall (7s 22c)
     d = make_detail(ladder=((500, 50, 5), (1000, 100, 10)), history=[1000] * 48 + [850] * 24, usual=1000)
     o = analyze(d, CFG, NOW, MARKET_URL)
-    assert len(o.quantity_options) > 1 and min(op["qty"] for op in o.quantity_options) < 50
-    assert o.decision is not Decision.BUY and "trend" in o.rejections
+    assert round(o.trend, 2) == -0.15 and "trend" not in o.rejections
+    assert o.target_price == 850 and o.scenarios["conservative"].price == 722
+    assert o.decision is Decision.BUY and o.scenarios["conservative"].net_profit > 0
+    assert any("conservative case assumes it falls as much again" in r for r in o.risks)
+    # bought too close to the falling price, the same trend is no BUY: the margin does not survive it
+    thin = analyze(make_detail(ladder=((700, 50, 5), (1000, 100, 10)), history=[1000] * 48 + [850] * 24, usual=1000),
+                   CFG, NOW, MARKET_URL)
+    assert thin.decision is not Decision.BUY and "roi" in thin.rejections
 
 
 def test_c_dense_stone_severe_downtrend_never_buy():
@@ -268,20 +333,15 @@ def test_f_no_safe_quantity_keeps_watch_or_avoid():
     assert o.decision is Decision.AVOID and all({"roi", "min_profit"} <= set(op["fails"]) for op in o.quantity_options)
 
 
-def test_g_conservative_scenario_counts_unsold_units_and_lost_deposits():
-    from wow_market.analyzer import deposit_cost
-    from wow_market.money import net_after_cut
-
+def test_g_smaller_position_loses_less_gold_but_not_a_smaller_share():
+    # (the conservative formula itself: test_expected_deposit_loss_and_low_liquidity)
     o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
-    c = o.scenarios["conservative"]
-    unsold = o.quantity - c.units_sold
-    assert unsold > 0
-    want = net_after_cut(c.price * c.units_sold, CFG.ah_fee) + 50 * unsold - deposit_cost(unsold, 50, 20, CFG) - o.cost
-    assert c.net_profit == want and c.net_profit < -CFG.profile.max_conservative_loss * o.cost
-    # a smaller position at the same price loses less gold, though not a smaller share of it
-    by_qty = sorted((op for op in o.quantity_options if op["target"] == 308 and op["max_buy"] == 200), key=lambda op: op["qty"])
+    # below the full 87, 2s units are left: the conservative case undercuts them (1s 99c) and loses
+    by_qty = sorted((op for op in o.quantity_options if op["target"] == 249 and op["qty"] < 87), key=lambda op: op["qty"])
+    assert len(by_qty) >= 3 and all(op["conservative_net"] < 0 for op in by_qty)
     assert by_qty[0]["conservative_net"] > by_qty[-1]["conservative_net"]
-    assert all("deposit_risk" in op["fails"] for op in by_qty)
+    shares = {round(op["conservative_net"] / op["cost"], 2) for op in by_qty}
+    assert len(shares) == 1
 
 
 # --- V1.3 competition accuracy: own listings and the cut ladder

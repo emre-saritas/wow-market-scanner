@@ -35,7 +35,7 @@ class ListEntry(_Model):
     """A row from /deals or /items list endpoints."""
 
     item_id: int = Field(validation_alias=AliasChoices("item_id", "id"))
-    name: str
+    name: str | None = None  # (null on some rows deep in /items: 64 of 6455 on 2026-11-16)
     class_name: str | None = None
     units: int = 0
     minimum_ask_copper: Copper | None = None

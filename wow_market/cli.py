@@ -128,10 +128,10 @@ def export_history(
     faction: str = typer.Option("horde", help="alliance | horde | blackwater"),
     realm: str = typer.Option("normal", help=" | ".join(REALMS)),
     market: str | None = typer.Option(None, help="Explicit market key like eu/2/114 (skips lookup)."),
-    capital: float = typer.Option(20, help="Total capital in gold (sets the per-item price cap of the candidates)."),
-    max_item_share: float = typer.Option(0.15, help="Max share of capital per item."),
-    max_details: int = typer.Option(800, help="Max item detail requests."),
-    item_pages: int = typer.Option(4, min=1, max=10),
+    # (no cap, no limit by default: the game picks with its own Max per item - every item with sales evidence ships)
+    max_unit_gold: float | None = typer.Option(None, help="Only items whose lowest unit price is at or under this (gold). Default: all."),
+    max_details: int | None = typer.Option(None, help="Max item detail requests. Default: every eligible item."),
+    item_pages: int | None = typer.Option(None, min=1, help="Pages of 200 items by value. Default: all of them."),
     addon_dir: Path = typer.Option(DEFAULT_WOW_DIR / "Interface" / "AddOns" / "MarketLadder",
                                    help="The installed MarketLadder addon folder."),
 ):
@@ -143,7 +143,8 @@ def export_history(
     async def go():
         async with BlackwaterClient() as client:
             m = market or await resolve_market(client, region, faction, realm)
-            got = await fetch_details(client, m, round(gold_to_copper(capital) * max_item_share), max_details, item_pages)
+            cap = gold_to_copper(max_unit_gold) if max_unit_gold is not None else None
+            got = await fetch_details(client, m, cap, max_details, item_pages)
             return m, got
 
     now = datetime.now(UTC)
@@ -214,8 +215,19 @@ def render(report: dict, path: Path | None):
         f"{f['detail_errors']} fetch errors -> {f['analysed']} analysed -> {f['executable_buy']} executable BUY, "
         f"{f['theoretical']} theoretical, {f['watch']} WATCH, {f['avoid']} AVOID\n"
         f"  rejected by (any rule): {_counts(f['rejected_any'])}\n"
-        f"  rejected by (first rule): {_counts(f['rejected_primary'])}"
+        f"  rejected by (first rule): {_counts(f['rejected_primary'])}\n"
+        f"  no_plan because: {_counts(f.get('no_plan_reasons', {}))}\n"
+        f"  {f.get('hard_blocked', 0)} hard-blocked, {f.get('soft_only', 0)} failed only soft risk factors (near misses)"
     )
+    qf = report.get("quick_flip")
+    if qf:
+        pol = qf["policy"]
+        console.print(
+            f"[bold]QUICK FLIP[/] (alternative, not the default: ROI >= {pol['min_roi']:.0%}, liquidity "
+            f"{pol['min_liquidity']}, no conservative loss): {len(qf['buy'])} BUY, spend {_c(qf['planned_spend_copper'])}, "
+            f"expected net {_c(qf['expected_net_profit_copper'])}, conservative net {_c(qf['conservative_net_copper'])}"
+        )
+        _table("Quick flip opportunities", qf["buy"])
     console.print(
         f"Planned spend {_c(st['planned_spend_copper'])} | expected net {_c(st['expected_net_profit_copper'])}"
         + (f" | JSON: {path}" if path else "")

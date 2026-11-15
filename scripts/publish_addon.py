@@ -23,7 +23,7 @@ from pathlib import Path
 REPO = Path(__file__).resolve().parents[1]
 ADDON = "addon/MarketLadder"
 NAME = "MarketLadder"
-MIN_ITEMS = 300  # a normal export has ~780 items; fewer means Blackwater answered badly - do not ship it
+MIN_ITEMS = 3000  # a normal export has ~5700 items (every item with sales evidence); fewer means Blackwater answered badly - do not ship it
 
 
 def run(cmd: list[str], **kw) -> subprocess.CompletedProcess:
