@@ -614,8 +614,12 @@ end
 -- Background updates (guild pages arrive every few seconds) are coalesced: one analysis per RECHECK_GAP at most,
 -- else the tab never leaves "Analysing" and its rows keep reordering. Clicks and Refresh still analyse at once.
 local RECHECK_GAP, lastRecheck, queued = 15, 0, false
-local function Recheck()
+local function Recheck(now)
     if not ML.result then return AutoAnalyze() end
+    if now then
+        if not Busy() then lastRecheck = time(); ML.Analyze() end
+        return
+    end
     if queued then return end
     queued = true
     C_Timer.After(math.max(1, lastRecheck + RECHECK_GAP - time()), function()
@@ -631,14 +635,14 @@ local function Hook(_, event)
     -- (a moment after login: XE's realm key is known by then; Fletch's OnUpdate below tries again)
     C_Timer.After(1, AutoAnalyze)
     local FM = rawget(_G, "FletchMarket")
-    if type(FM) == "table" and FM.OnUpdate then pcall(FM.OnUpdate, Recheck) end
+    if type(FM) == "table" and FM.OnUpdate then pcall(FM.OnUpdate, function() Recheck() end) end
     local A = XE()
     if not (A and A.Key and A.dump) then return Say("XE_Economy not found: ladders are not recorded") end
     -- (XE's Quick scan finished: its lowest prices are in ML.browse, the results are analysed again)
     local wasScan = A.OnScanDone
     A.OnScanDone = function(...)
         if wasScan then wasScan(...) end
-        Recheck()
+        Recheck(true)  -- (the player asked for it: at once, not after the background gap)
     end
     local was = A.OnDumpDone
     A.OnDumpDone = function(ok, why, ...)

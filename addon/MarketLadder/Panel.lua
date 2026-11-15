@@ -189,8 +189,15 @@ local function Build(page)
     P.refresh = UI.Button(head, "Refresh Opportunities", "primary")
     P.refresh:SetPoint("TOPRIGHT", head, "TOPRIGHT", 0, 0)
     P.refresh:SetScript("OnClick", function() ML.Refresh() end)
-    P.market:SetPoint("RIGHT", P.refresh, "LEFT", -8, 0)
     UI.Tip(P.refresh, "Refresh Opportunities", "Runs XE's full scan (the house allows one every 15 minutes), reads every price level and ranks the flips on live prices. Between scans it analyses the last scan again. It never buys.", "ANCHOR_BOTTOM")
+    -- XE's own Quick scan button (any time, class by class): its label and state are XE's, read each second
+    if A.ScanClick and A.ScanButton then
+        P.quick = UI.Button(head, "Quick scan")
+        P.quick:SetPoint("RIGHT", P.refresh, "LEFT", -6, 0)
+        P.quick:SetScript("OnClick", function() A.ScanClick() end)
+        UI.Tip(P.quick, "Quick scan", "XE's Quick scan: each item's lowest price now, any time (no 15 min wait). Levels bought since the full scan drop out at once; an item listed cheaper since then says so - click its row for a live check.", "ANCHOR_BOTTOM")
+    end
+    P.market:SetPoint("RIGHT", P.quick or P.refresh, "LEFT", -8, 0)
     -- the facts: a small caption over each value, in one line
     local FACTS = { { "scan", "Last scan" }, { "hist", "Blackwater history" }, { "analysed", "Analysed" }, { "gold", "Gold / budget" }, { "buy", "BUY" } }
     P.facts = {}
@@ -442,7 +449,9 @@ local function Build(page)
         local planned = (o.quantity or 0) > 0
         local net = planned and Tok(o.net >= 0 and "good" or "danger", (o.net < 0 and "-" or "") .. UI.MoneyText(math.abs(o.net), 3, nil, true)) or "N/A"
         local plan = {
-            { "Unit buy price (max)", planned and Gold(o.max_buy, 3) or "N/A" },
+            { "Buy up to (max unit price)", planned and Gold(o.max_buy, 3) or "N/A",
+                { "Buy up to", "The highest unit price you pay: buy every listing from the cheapest up to this price. What you pay on average is the next line." } },
+            { "Average unit cost", planned and Gold(math.floor(o.cost / o.quantity + 0.5), 3) or "N/A" },
             { "Quantity", planned and Num(o.quantity) or "N/A" },
             { "Total cost", planned and Gold(o.cost, 3) or "N/A" },
             { "Target sell price", Gold(o.target, 3) },
@@ -545,6 +554,13 @@ local function Build(page)
         if P.refresh:GetText() ~= label then P.refresh:SetText(label) end
         local open = A and A.open
         P.refresh:SetEnabled(open and not busy and true or false)
+        if P.quick then
+            local okQ, qLabel, qOn = pcall(A.ScanButton)
+            if okQ and qLabel then
+                if P.quick:GetText() ~= qLabel then P.quick:SetText(qLabel) end
+                P.quick:SetEnabled(qOn and true or false)
+            end
+        end
 
         local fc = P.facts
         if res then

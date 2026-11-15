@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.12.0
+- A Quick scan button beside Refresh (XE's own, any time, no 15 min wait). When it ends the tab is analysed at once: levels bought since the full scan drop out, a cheaper new listing is noted - click that row for a live check.
+- Trade plan: "Buy up to (max unit price)" instead of "Unit buy price (max)", plus the average unit cost you actually pay.
+
 ## 10.11.0
 - The house allows one full scan per 15 min; a Refresh in between only re-analyses the last scan, which looked like nothing happened. The button now says so: "Re-analyse (scan in 8:12)", counting down, then "Refresh Opportunities" again.
 
