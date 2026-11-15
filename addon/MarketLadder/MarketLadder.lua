@@ -185,6 +185,7 @@ local function FletchCheck(o, key, ladderAt, now)
     if not ok or type(p) ~= "table" or p.none or p.onlyYours then return end
     local price, age = Num(p.price), Num(p.age)
     if not (price and age) or now - age <= ladderAt then return end
+    o.live_price_at = now - age
     local seen = string.format("Fletch Market (%s, %d min ago)", tostring(p.source), math.floor(age / 60))
     if price > o.lowest then
         o.rejections[#o.rejections + 1] = "stale_data"
@@ -336,6 +337,14 @@ function ML.Analyze()
         Changed()
         if i < #items then return C_Timer.After(0, Slice) end
         local picked, others, spent = E.Allocate(items, opps, cfg, ctx)
+        -- (what arrived after the full scan: guild/own item pages and Fletch prices, so the tab shows it is current)
+        local live = { pages = 0, prices = 0 }
+        for _, it in ipairs(items) do
+            if it.from then live.pages = live.pages + 1; live.at = math.max(live.at or 0, it.at) end
+        end
+        for _, o in ipairs(opps) do
+            if o.live_price_at then live.prices = live.prices + 1; live.at = math.max(live.at or 0, o.live_price_at) end
+        end
         local counts = { BUY = #picked, WATCH = 0, AVOID = 0 }
         local rej = {}
         for _, o in ipairs(others) do
@@ -346,7 +355,7 @@ function ML.Analyze()
         ML.result = {
             at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
             hist_at = H and H.at or nil, hist_items = H and #items or 0, warning = lad.warning, gold = money,
-            budget = cfg.budget, spent = spent, analysed = #opps, counts = counts, rejections = rej,
+            budget = cfg.budget, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
             top = E.Top(picked, others, cfg.top),
             list = E.Top(picked, others, 30),    -- the panel's "show more" (the same order, further down)
         }
@@ -446,17 +455,22 @@ function ML.Check(id)
     return true
 end
 
+local Recheck  -- (below, with the hooks)
+local pageQueued = false
 local chk = CreateFrame("Frame")
 for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }) do
     pcall(chk.RegisterEvent, chk, e)
 end
 chk:SetScript("OnEvent", function(_, event, arg)
-    if event:find("^COMMODITY") then
-        local id = Num(arg)
-        if id then Answered(id, nil, "commodity") end
-    elseif type(arg) == "table" and Num(arg.itemID) then
-        Answered(arg.itemID, arg, "item")
-    end
+    local id = event:find("^COMMODITY") and Num(arg) or (type(arg) == "table" and Num(arg.itemID)) or nil
+    if not id then return end
+    local c = ML.checks[id]
+    if c and c.state == "searching" then return Answered(id, event:find("^COMMODITY") and nil or arg, event:find("^COMMODITY") and "commodity" or "item") end
+    -- a page opened elsewhere (XE Buy): Fletch Market stores it as your live ladder but tells no listener, so look
+    -- again a moment later (one re-analysis for a burst of pages)
+    if pageQueued or not ML.result then return end
+    pageQueued = true
+    C_Timer.After(1, function() pageQueued = false; Recheck() end)
 end)
 
 ------------------------------------------------------------------------
@@ -488,15 +502,18 @@ end
 ------------------------------------------------------------------------
 -- Fletch Market's prices changed: the shown results are checked again (no new scan)
 -- After login / /reload: the last saved scan is analysed without a Refresh (no scan sent, the house need not be open)
+local function Busy() return reading or ML.state == "scanning" or ML.state == "reading" or ML.state == "analysing" end
+
 local function AutoAnalyze()
-    if ML.result or reading or ML.state ~= "idle" then return end
+    if ML.result or Busy() then return end
     local key = Key()
     if key and (type(MarketLadderDB[key]) == "table" or FletchLadders(key)) then ML.Analyze() end
 end
 
-local function Recheck()
+-- (any state but busy: a "failed" Refresh message must not block the guild's updates)
+Recheck = function()
     if not ML.result then return AutoAnalyze() end
-    if ML.state == "done" and not reading then ML.Analyze() end
+    if not Busy() then ML.Analyze() end
 end
 
 local function Hook(_, event)

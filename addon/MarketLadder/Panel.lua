@@ -519,7 +519,10 @@ local function Build(page)
         local fc = P.facts
         if res then
             local old = res.ladder_at and time() - res.ladder_at > 30 * 60
-            fc.scan.val:SetText((res.source == "Fletch" and "Fletch " or "") .. Clock(res.ladder_at) .. "  " .. Tok(old and "warning" or "dim", Age(res.ladder_at)))
+            local lv = res.live
+            -- (newer than the scan: item pages replace ladders, Fletch prices only check them)
+            local liveTxt = (lv and lv.at) and Tok("good", string.format("  live %s: %d pages, %d prices", Clock(lv.at), lv.pages, lv.prices)) or ""
+            fc.scan.val:SetText((res.source == "Fletch" and "Fletch " or "") .. Clock(res.ladder_at) .. "  " .. Tok(old and "warning" or "dim", Age(res.ladder_at)) .. liveTxt)
             fc.analysed.val:SetText(Num(res.analysed) .. Tok("dim", " items"))
             fc.gold.val:SetText(Gold(res.gold) .. Tok("dim", " / ") .. Gold(res.budget))
             fc.buy.val:SetText(Tok(res.counts.BUY > 0 and "good" or "dim", tostring(res.counts.BUY)) .. Tok("dim", "  of " .. TOP_N))

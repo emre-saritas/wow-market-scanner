@@ -412,6 +412,34 @@ def test_guild_live_ladder_replaces_an_old_scan():
     assert o[3].live_from is None and o[3].ladder_at == TS - 3600
 
 
+def test_fletch_updates_reach_the_tab_after_a_failed_refresh():
+    text = history.render([make_detail(item_id=1)], KEY, "eu/2/114", NOW, NOW)
+    saved = 'MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 14, items = { [1] = "500:20:4;1000:50:10" } } }'
+    fletch = """FletchMarketLadder = { key = "EU PvE-Horde", items = {} }
+    LIVE = nil
+    FletchMarket = { API_VERSION = 1, OnUpdate = function(f) LISTENER = f end,
+        GetLadder = function(id) if id == 1 then return LIVE end end }"""
+    lua, g = client(history_text=text + "\n" + saved + "\n" + fletch)
+    lua.eval("flush")()
+    ml = g.MarketLadder
+    assert ml.result.ladder_at == TS - 3600 and ml.result.live.at is None
+    g.XEQoL.Auction.open = False
+    ml.Refresh()  # "Open the auction house to refresh." - must not block what the guild sends
+    assert ml.state == "failed"
+    lua.execute("""LIVE = { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true,
+        ladder = { { price = 500, units = 20, listings = 4, own = 0 }, { price = 1000, units = 50, listings = 10, own = 0 } } }""")
+    g.LISTENER()
+    lua.eval("flush")()
+    r = ml.result
+    assert ml.state == "done" and r.live.pages == 1 and r.live.at == TS - 60
+    assert rows(r.list)[0].live_from == "Ali-Realm"
+    # a page you opened in XE Buy (no check of ours): Fletch stores it silently, we look again a moment later
+    lua.execute('LIVE.from, LIVE.seen = "you", NOW - 10')
+    lua.eval("fire")("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    lua.eval("flush")()
+    assert ml.result.live.at == TS - 10 and rows(ml.result.list)[0].live_from == "you"
+
+
 def test_refresh_live_only_and_gold_cap():
     lua, g = client(money=70_000)  # 7g on hand, 6g reserve -> 1g budget
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]})).result
