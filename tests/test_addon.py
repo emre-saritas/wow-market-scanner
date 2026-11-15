@@ -370,6 +370,24 @@ def test_login_analyses_the_saved_scan_without_refresh():
     assert rows(r.list)[0].decision != "BUY"  # an hour-old scan: competition unverified
 
 
+def test_first_load_uses_fletch_ladders():
+    text = history.render([make_detail(item_id=i) for i in (1, 2)], KEY, "eu/2/114", NOW, NOW)
+    lua, g = client(history_text=text)  # no MarketLadderDB: never scanned
+    lua.execute("""FletchMarketLadder = { key = "EU PvE-Horde" }
+    FletchMarket = { API_VERSION = 1, GetLadderItems = function() return { 1 } end, GetLadder = function(id)
+        if id ~= 1 then return nil end
+        return { seen = NOW - 3600, sold24h = 300, ladder = { { price = 500, units = 20, listings = 4 }, { price = 1000, units = 50, listings = 10 } } } end }""")
+    lua.eval("flush")()
+    r = g.MarketLadder.result
+    assert r and r.source == "Fletch" and r.ladder_at == TS - 3600 and r.mode == "Full"
+    o = {o.id: o for o in rows(r.list)}
+    assert o[1].lowest == 500 and o[1].decision != "BUY"  # an hour-old snapshot never gives a BUY
+    assert not g.STARTED
+    # a real scan replaces it
+    ml = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]}))
+    assert ml.result.source is None and ml.result.ladder_at == TS
+
+
 def test_refresh_live_only_and_gold_cap():
     lua, g = client(money=70_000)  # 7g on hand, 6g reserve -> 1g budget
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]})).result

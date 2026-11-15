@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.3.0
+- First time with no scan of your own: the Opportunities tab fills from Fletch Market's auction data right after login. These are snapshots, so nothing is BUY until you Refresh at the auction house.
+
 ## 10.2.0
 - After login or /reload the Opportunities tab shows the last scan's results at once, no Refresh needed. Refresh at the auction house for current prices before buying.
 

@@ -222,6 +222,32 @@ local function FreshSales(getLadder, id, h, histAt)
     return c
 end
 
+-- First load (no full scan of ours yet): Fletch's ladders stand in for one. Blackwater snapshots, so at least an
+-- hour old: competition stays UNKNOWN and nothing can be BUY until a Refresh. Your own listings are not told apart.
+local function FletchScan(key)
+    local get, FM = FletchLadders(key), rawget(_G, "FletchMarket")
+    if not (get and type(FM.GetLadderItems) == "function") then return nil end
+    local ok, ids = pcall(FM.GetLadderItems)
+    if not (ok and type(ids) == "table") then return nil end
+    local ladders, cut, at = {}, {}, nil
+    for _, id in ipairs(ids) do
+        local okL, f = pcall(get, id)
+        if okL and type(f) == "table" and type(f.ladder) == "table" then
+            local l = {}
+            for _, s in ipairs(f.ladder) do
+                local p, u = Num(s.price), Num(s.units)
+                if p and u then l[#l + 1] = { p = p, u = u, n = Num(s.listings) or 1 } end
+            end
+            ladders[id] = l
+            if #l >= MAX_LEVELS then cut[id] = l[#l].p + 1 end  -- Fletch keeps 40 levels, like our scan
+            local t = Num(f.seen)
+            if t and (not at or t < at) then at = t end  -- the oldest snapshot: the conservative stamp
+        end
+    end
+    if not at then return nil end
+    return { at = at, ladders = ladders, names = {}, cut = cut, nown = {}, source = "Fletch" }
+end
+
 ------------------------------------------------------------------------
 -- Analysis: the ladder through the engine, a slice a frame
 ------------------------------------------------------------------------
@@ -229,7 +255,7 @@ local gen = 0
 function ML.Analyze()
     local key = Key()
     if not key then return SetState("failed", "XE_Economy is not ready - open the auction house first.") end
-    local lad = ML.live or LoadSaved(key)
+    local lad = ML.live or LoadSaved(key) or FletchScan(key)
     if not lad then return SetState("failed", "No full scan yet - press Refresh at the auction house.") end
     ML.live = lad
     gen = gen + 1
@@ -285,7 +311,7 @@ function ML.Analyze()
         end
         ML.progress = nil
         ML.result = {
-            at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n,
+            at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
             hist_at = H and H.at or nil, hist_items = H and #items or 0, warning = lad.warning, gold = money,
             budget = cfg.budget, spent = spent, analysed = #opps, counts = counts, rejections = rej,
             top = E.Top(picked, others, cfg.top),
@@ -432,7 +458,7 @@ end
 local function AutoAnalyze()
     if ML.result or reading or ML.state ~= "idle" then return end
     local key = Key()
-    if key and type(MarketLadderDB[key]) == "table" then ML.Analyze() end
+    if key and (type(MarketLadderDB[key]) == "table" or FletchLadders(key)) then ML.Analyze() end
 end
 
 local function Recheck()
