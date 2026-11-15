@@ -200,7 +200,16 @@ local function Build(page)
         P.quick:SetScript("OnClick", function() A.ScanClick() end)
         UI.Tip(P.quick, "Quick scan", "XE's Quick scan: each item's lowest price now, any time (no 15 min wait). Levels bought since the full scan drop out at once; an item listed cheaper since then says so - click its row for a live check.", "ANCHOR_BOTTOM")
     end
-    P.market:SetPoint("RIGHT", P.quick or P.refresh, "LEFT", -8, 0)
+    -- the most gold put into one item: typed here, Enter re-analyses (the history ships every price; this picks)
+    P.cap = UI.MoneyBox(head, { small = true })
+    P.cap:SetPoint("RIGHT", P.quick or P.refresh, "LEFT", -12, 0)
+    P.cap:SetCopper(ML.MaxPerItem())
+    P.cap.onEnter = function(c) if c then ML.SetMaxPerItem(c) else P.cap:SetCopper(ML.MaxPerItem()) end end
+    P.capLabel = UI.Text(head, "small", "dim")
+    P.capLabel:SetPoint("RIGHT", P.cap, "LEFT", -6, 0)
+    P.capLabel:SetText("Max per item")
+    TipZone(head, P.capLabel, { "Max per item", "The most gold one flip may cost (and the highest unit price it can buy at). Type it and press Enter: the list is analysed again. Saved for this account." })
+    P.market:SetPoint("RIGHT", P.capLabel, "LEFT", -8, 0)
     -- the facts: a small caption over each value, in one line
     local FACTS = { { "scan", "Last scan" }, { "hist", "Blackwater history" }, { "analysed", "Analysed" }, { "gold", "Gold / budget" }, { "buy", "BUY" } }
     P.facts = {}

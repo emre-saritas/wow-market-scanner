@@ -441,6 +441,11 @@ function ML.Analyze()
     end
     if getLadder then for _, it in ipairs(items) do LiveLadder(getLadder, it, lad.at) end end
     for _, it in ipairs(items) do QuickTrim(it, lad.at) end
+    -- (history now ships every item with sales: one nobody sells now has nothing to buy - not analysed, unless a
+    -- Quick scan saw it listed since)
+    local listed, histN = {}, #items
+    for _, it in ipairs(items) do if #it.ladder > 0 or it.quick then listed[#listed + 1] = it end end
+    items = listed
     local opps, i = {}, 0
     local function Slice()
         if myGen ~= gen then return end
@@ -480,7 +485,7 @@ function ML.Analyze()
         local check = QuickCandidates(items, opps, list)
         ML.result = {
             at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
-            hist_at = H and H.at or nil, hist_items = H and #items or 0, warning = lad.warning, gold = money,
+            hist_at = H and H.at or nil, hist_items = H and histN or 0, warning = lad.warning, gold = money,
             budget = cfg.budget, fee = cfg.ah_fee, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
             top = E.Top(picked, others, cfg.top),
             list = list,    -- the panel's "show more" (the same order, further down)
@@ -498,6 +503,18 @@ function ML.Analyze()
     end
     SetState("analysing", "Analysing")
     Slice()
+end
+
+-- the most gold put into one item (the panel's box), saved per account; the engine's default until set
+function ML.MaxPerItem()
+    local c = type(MarketLadderDB.config) == "table" and MarketLadderDB.config.max_per_item
+    return c or E.Config().max_per_item
+end
+function ML.SetMaxPerItem(copper)
+    if type(copper) ~= "number" or copper <= 0 then return end
+    if type(MarketLadderDB.config) ~= "table" then MarketLadderDB.config = {} end
+    MarketLadderDB.config.max_per_item = math.floor(copper)
+    if not reading and ML.live then ML.Analyze() end
 end
 
 ------------------------------------------------------------------------

@@ -1,5 +1,10 @@
 # Changelog
 
+## 10.16.0
+- Blackwater history for every item that sold (about 5,700 instead of 774): no fixed top-800 list and no 3g price cap in the package any more.
+- "Max per item" box in the tab header: the most gold one flip may cost - type it, press Enter, the list is analysed again. Saved for your account (default 3g).
+- Items nobody sells right now are skipped (nothing to buy), unless a Quick scan saw them listed.
+
 ## 10.15.0
 - The opportunities list has pages (< 1 / 3 >) instead of Show more: 5 rows a page, more when the detail is folded.
 - Click a column caption to sort by it (high first, low first, off); right-click Risk, Conf. or Decision to show only one value (the line above the table says what is filtered).

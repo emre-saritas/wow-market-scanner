@@ -29,14 +29,16 @@ async def resolve_market(client: BlackwaterClient, region: str, faction: str, re
     raise BlackwaterError(f"no market found for {region}/{faction}/{realm}")
 
 
-def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -> tuple[list[ListEntry], dict]:
+def pick_candidates(entries: list[ListEntry], max_unit_price: int | None, limit: int | None) -> tuple[list[ListEntry], dict]:
     """Dedupe and keep affordable items with any sales evidence: half the slots go to the highest
     confirmed traded value, the rest to the most confirmed units (cheap but very liquid items).
+    max_unit_price / limit None: no price cap / every eligible item (the in-game history export).
     Returns (candidates, funnel counts)."""
     seen: dict[int, ListEntry] = {}
     for e in entries:
         seen.setdefault(e.item_id, e)
-    affordable = [e for e in seen.values() if e.minimum_ask_copper and e.minimum_ask_copper <= max_unit_price]
+    affordable = [e for e in seen.values() if e.minimum_ask_copper
+                  and (max_unit_price is None or e.minimum_ask_copper <= max_unit_price)]
     ok = [e for e in affordable if (e.confirmed_24h or 0) + (e.possible_24h or 0) > 0]
     funnel = {
         "listed": len(seen),
@@ -44,6 +46,9 @@ def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -
         "dropped_no_sales_evidence": len(affordable) - len(ok),
         "eligible": len(ok),
     }
+    if limit is None:
+        funnel["dropped_detail_limit"] = 0
+        return ok, funnel
     by_value = sorted(ok, key=lambda e: ((e.confirmed_24h or 0) * e.minimum_ask_copper, e.possible_24h or 0), reverse=True)
     by_units = sorted(ok, key=lambda e: (e.confirmed_24h or 0, e.possible_24h or 0), reverse=True)
     picked = {e.item_id: e for e in by_value[: limit // 2]}
@@ -55,11 +60,19 @@ def pick_candidates(entries: list[ListEntry], max_unit_price: int, limit: int) -
     return list(picked.values()), funnel
 
 
-async def fetch_details(client: BlackwaterClient, market: str, max_unit_price: int, max_details: int, item_pages: int):
-    """Blackwater's summary, candidates and their details -> (summary, deals_meta, entries, funnel, details, errors)."""
+async def fetch_details(client: BlackwaterClient, market: str, max_unit_price: int | None, max_details: int | None,
+                        item_pages: int | None):
+    """Blackwater's summary, candidates and their details -> (summary, deals_meta, entries, funnel, details, errors).
+    item_pages None: every page of /items (until a short one)."""
     summary = await client.summary(market)
     deals, deals_meta = await client.deals(market)
-    valued = await asyncio.gather(*(client.items(market, sort="value", offset=200 * i) for i in range(item_pages)))
+    if item_pages is None:
+        valued, page = [], None
+        while page is None or len(page) == 200:
+            page = await client.items(market, sort="value", offset=200 * len(valued))
+            valued.append(page)
+    else:
+        valued = await asyncio.gather(*(client.items(market, sort="value", offset=200 * i) for i in range(item_pages)))
     entries = deals + [e for page in valued for e in page]
     candidates, funnel = pick_candidates(entries, max_unit_price, max_details)
     results = await asyncio.gather(*(client.item(market, c.item_id) for c in candidates), return_exceptions=True)

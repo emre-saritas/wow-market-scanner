@@ -139,7 +139,7 @@ Players get it inside the Fletch package (`scripts/publish_addon.py`, every 4 h 
 uv run python -m wow_market export-history
 ```
 
-writes `_forever_/Interface/AddOns/MarketLadder/History.lua` (~800 items, ~35 s). Without it, or for another
+writes `_forever_/Interface/AddOns/MarketLadder/History.lua` (every item with sales evidence, ~5700 items, ~4 min; `--max-unit-gold`, `--max-details`, `--item-pages` narrow it). Without it, or for another
 realm-faction, the tab runs **Live-Only** (in-game prices only, never BUY). Install, scheduling, test steps and the
 design: [docs/ADDON.md](docs/ADDON.md).
 
