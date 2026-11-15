@@ -700,7 +700,9 @@ local RECHECK_GAP, lastRecheck, queued = 15, 0, false
 local function Recheck(now)
     if not ML.result then return AutoAnalyze() end
     if now then
-        if not Busy() then lastRecheck = time(); ML.Analyze() end
+        -- (as a row's check does: an analysis under way restarts with the new data - gen; only a full scan being
+        -- read is left alone, its own analysis follows. Busy() here dropped the Quick scan's results silently)
+        if not reading then lastRecheck = time(); ML.Analyze() end
         return
     end
     if queued then return end

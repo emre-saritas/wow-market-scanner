@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.17.0
+- A Quick scan updates the tab again when it ends. If the tab was busy at that moment (e.g. analysing a guild update), the Quick scan's prices were dropped and nothing changed until a row click; it now re-analyses as a row click does.
+
 ## 10.16.0
 - Blackwater history for every item that sold (about 5,700 instead of 774): no fixed top-800 list and no 3g price cap in the package any more.
 - "Max per item" box in the tab header: the most gold one flip may cost - type it, press Enter, the list is analysed again. Saved for your account (default 3g).
