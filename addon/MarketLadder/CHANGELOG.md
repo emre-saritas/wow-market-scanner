@@ -1,5 +1,31 @@
 # Changelog
 
+## 10.7.0
+- XE's Quick scan updates the Opportunities tab when it finishes: an item whose lowest price is now above the full scan's cheap levels drops those levels (bought or cancelled) and is planned again; a cheaper new listing is shown as a risk note.
+- The scan line counts them: "live HH:MM: N pages, N prices, N quick".
+
+## 10.6.0
+- A guild member's full scan now updates your Opportunities tab within minutes (Fletch Market 0.8): the best sellers' ladders come with it, so its items can be BUY without a scan of your own.
+- Item pages you open in XE Buy are told by Fletch Market itself now; the 1-second extra check is gone.
+
+## 10.5.0
+- Guild updates always reach the Opportunities tab: a failed or refused Refresh (house closed, 15-min wait) no longer stops it from updating when Fletch Market brings new prices or item pages.
+- Item pages you open in XE Buy update the tab too, a second later.
+- The scan line shows what arrived since the scan: "live HH:MM: N pages, N prices".
+
+## 10.4.0
+- Guild live ladders: when you or a guild member opens an item's page at the auction house, Fletch Market shares it and the Opportunities tab updates that item at once - no Refresh, no /reload. A fresh page can turn an old scan's WATCH into a BUY.
+- The row details say whose page it came from.
+
+## 10.3.0
+- First time with no scan of your own: the Opportunities tab fills from Fletch Market's auction data right after login. These are snapshots, so nothing is BUY until you Refresh at the auction house.
+
+## 10.2.0
+- After login or /reload the Opportunities tab shows the last scan's results at once, no Refresh needed. Refresh at the auction house for current prices before buying.
+
+## 10.1.0
+- 24h sales come from Fletch Market's newer auction snapshots when they are fresher than the bundled history, so demand stays current between releases.
+
 ## 10.0.0
 - Same as 1.2.1: replaces 9.9.9, an old build published by mistake. Versions continue from 10.x.
 

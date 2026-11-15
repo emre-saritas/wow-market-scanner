@@ -340,6 +340,109 @@ def test_refresh_full_mode_end_to_end():
     assert not g.STARTED and ml.waitNote and ml.result.mode == "Full"
 
 
+def test_fletch_sold24h_replaces_older_history_c24():
+    text = history.render([make_detail(item_id=i, subclass=f"S{i}") for i in (1, 2)], KEY, "eu/2/114", NOW, NOW)
+    lua, g = client(history_text=text)
+    # item 1: Fletch's snapshot is newer than History.lua -> its sold24h wins; item 2: older -> History's c24 stays
+    lua.execute("""FletchMarket = { API_VERSION = 1, GetLadder = function(id)
+        FletchMarketLadder = { key = "EU PvE-Horde" }
+        if id == 1 then return { source = "blackwater", sold24h = 777, seen = NOW + 60 } end
+        if id == 2 then return { source = "blackwater", sold24h = 5, seen = NOW - 60 } end end }""")
+    r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)], 2: [(500, 20, 4), (1000, 50, 10)]})).result
+    conf = {o.id: o.conf24 for o in rows(r.list)}
+    assert conf == {1: 777, 2: 300}
+    assert g.MarketLadderHistory["items"][1].c24 == 300  # the loaded history itself is untouched
+    # another realm-faction's ladders are ignored
+    lua.execute('FletchMarket.GetLadder = function() FletchMarketLadder = { key = "EU PvE-Alliance" }; return { source = "blackwater", sold24h = 1, seen = NOW + 60 } end; FletchMarketLadder = nil')
+    g.MarketLadder.Analyze()
+    lua.eval("flush")()
+    assert {o.id: o.conf24 for o in rows(g.MarketLadder.result.list)} == {1: 300, 2: 300}
+
+
+def test_login_analyses_the_saved_scan_without_refresh():
+    text = history.render([make_detail(item_id=1)], KEY, "eu/2/114", NOW, NOW)
+    saved = 'MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 14, items = { [1] = "500:20:4;1000:50:10" } } }'
+    lua, g = client(history_text=text + "\n" + saved)
+    lua.eval("flush")()
+    r = g.MarketLadder.result
+    assert r and r.mode == "Full" and r.ladder_at == TS - 3600 and r.analysed == 1
+    assert not g.STARTED  # no scan was asked
+    assert rows(r.list)[0].decision != "BUY"  # an hour-old scan: competition unverified
+
+
+def test_first_load_uses_fletch_ladders():
+    text = history.render([make_detail(item_id=i) for i in (1, 2)], KEY, "eu/2/114", NOW, NOW)
+    lua, g = client(history_text=text)  # no MarketLadderDB: never scanned
+    lua.execute("""FletchMarketLadder = { key = "EU PvE-Horde" }
+    FletchMarket = { API_VERSION = 1, GetLadderItems = function() return { 1 } end, GetLadder = function(id)
+        if id ~= 1 then return nil end
+        return { seen = NOW - 3600, sold24h = 300, ladder = { { price = 500, units = 20, listings = 4 }, { price = 1000, units = 50, listings = 10 } } } end }""")
+    lua.eval("flush")()
+    r = g.MarketLadder.result
+    assert r and r.source == "Fletch" and r.ladder_at == TS - 3600 and r.mode == "Full"
+    o = {o.id: o for o in rows(r.list)}
+    assert o[1].lowest == 500 and o[1].decision != "BUY"  # an hour-old snapshot never gives a BUY
+    assert not g.STARTED
+    # a real scan replaces it
+    ml = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]}))
+    assert ml.result.source is None and ml.result.ladder_at == TS
+
+
+def test_guild_live_ladder_replaces_an_old_scan():
+    text = history.render([make_detail(item_id=i, subclass=f"S{i}") for i in (1, 2, 3)], KEY, "eu/2/114", NOW, NOW)
+    # our scan is an hour old; we have a listing of our own on item 3
+    saved = ('MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 30, own = { [3] = "900:5:1" }, items = {'
+             ' [1] = "500:20:4;1000:50:10", [2] = "500:20:4;1000:50:10", [3] = "500:20:4;1000:50:10" } } }')
+    lua, g = client(history_text=text + "\n" + saved)
+    lua.execute("""FletchMarketLadder = { key = "EU PvE-Horde", items = {} }
+    local steps = { { price = 500, units = 20, listings = 4, own = 0 }, { price = 1000, units = 50, listings = 10, own = 10 } }
+    FletchMarket = { API_VERSION = 1, GetLadder = function(id)
+        if id == 1 then return { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true, ladder = steps } end
+        if id == 2 then return { source = "live", from = "you", seen = NOW - 60, complete = false, ladder = steps } end
+        if id == 3 then return { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true, ladder = steps } end end }""")
+    lua.eval("flush")()
+    o = {o.id: o for o in rows(g.MarketLadder.result.list)}
+    # item 1: Ali's minute-old page -> current competition, the old scan no longer blocks a BUY
+    assert o[1].ladder_at == TS - 60 and o[1].live_from == "Ali-Realm" and o[1].competing_status == "CURRENT"
+    assert "ladder_unverified" not in list(o[1].rejections.values())
+    # item 2: your own page -> your 10 units at 1000 are yours, not buyable; cut just past the dearest (incomplete)
+    assert o[2].live_from == "you" and o[2].ladder_at == TS - 60
+    assert o[1].supply == 70 and o[2].supply == 60
+    # item 3: your listing would sit in Ali's ladder as buyable -> the old scan is kept
+    assert o[3].live_from is None and o[3].ladder_at == TS - 3600
+
+
+def test_fletch_updates_reach_the_tab_after_a_failed_refresh():
+    text = history.render([make_detail(item_id=1)], KEY, "eu/2/114", NOW, NOW)
+    saved = 'MarketLadderDB = { ["EU PvE-Horde"] = { t = NOW - 3600, n = 14, items = { [1] = "500:20:4;1000:50:10" } } }'
+    fletch = """FletchMarketLadder = { key = "EU PvE-Horde", items = {} }
+    LIVE = nil
+    FletchMarket = { API_VERSION = 1, OnUpdate = function(f) LISTENER = f end,
+        GetLadder = function(id) if id == 1 then return LIVE end end }"""
+    lua, g = client(history_text=text + "\n" + saved + "\n" + fletch)
+    lua.eval("flush")()
+    ml = g.MarketLadder
+    assert ml.result.ladder_at == TS - 3600 and ml.result.live.at is None
+    g.XEQoL.Auction.open = False
+    ml.Refresh()  # "Open the auction house to refresh." - must not block what the guild sends
+    assert ml.state == "failed"
+    lua.execute("""LIVE = { source = "live", from = "Ali-Realm", seen = NOW - 60, complete = true,
+        ladder = { { price = 500, units = 20, listings = 4, own = 0 }, { price = 1000, units = 50, listings = 10, own = 0 } } }""")
+    g.LISTENER()
+    lua.eval("flush")()
+    r = ml.result
+    assert ml.state == "done" and r.live.pages == 1 and r.live.at == TS - 60
+    assert rows(r.list)[0].live_from == "Ali-Realm"
+    # a guild member's full scan (Fletch 0.8: first 15 price points, cut = the first price not sent)
+    lua.execute('LIVE = { source = "live", from = "Veli-Realm", seen = NOW - 30, complete = false, cut = 600,'
+                ' ladder = { { price = 500, units = 20, listings = 4, own = 0 } } }')
+    g.LISTENER()
+    lua.eval("flush")()
+    o = rows(ml.result.list)[0]
+    assert o.live_from == "Veli-Realm" and o.ladder_at == TS - 30
+    assert "ladder_truncated" in list(o.rejections.values()) and o.decision != "BUY"  # target past the cut
+
+
 def test_refresh_live_only_and_gold_cap():
     lua, g = client(money=70_000)  # 7g on hand, 6g reserve -> 1g budget
     r = full_scan(lua, g, auctions({1: [(500, 20, 4), (1000, 50, 10)]})).result
@@ -597,6 +700,38 @@ def test_v13_click_check_keeps_buy_with_a_fresh_stamp_and_a_partial_page_cut():
     assert o.ladder_at == TS + 600 and ml.live.cut[1] == 1001  # only the first page: past 1000c unknown
     assert o.decision == "BUY" and o.competing_complete is True and o.target < 1001
     assert rows(ml.panel.DetailLines(o)[1])[5][2].startswith("Live check")
+
+
+def quick_scan(lua, g, prices):
+    g.BROWSE = ltable(lua, [{"itemKey": {"itemID": i}, "minPrice": p, "totalQuantity": 1} for i, p in prices])
+    lua.execute("C_AuctionHouse.GetBrowseResults = function() return BROWSE end")
+    lua.eval("fire")("AUCTION_HOUSE_BROWSE_RESULTS_UPDATED")
+    g.XEQoL.Auction.OnScanDone(g.NOW)
+    lua.eval("flush")()
+
+
+def test_quick_scan_drops_the_gone_cheap_levels():
+    lua, g, ml = check_client()
+    quick_scan(lua, g, [(1, 1200), (1, 1000)])  # two keys of item 1: the lowest stands
+    assert ml.browse[1].p == 1000 and ml.result.live.quick == 1 and ml.result.live.at == TS + 600
+    assert [(l.p, l.u) for l in rows(ml.live.ladders[1])] == [(500, 20), (1000, 50)]  # the saved scan is untouched
+    # the 500c units are gone: nothing under the reference price is left, no longer an opportunity
+    assert all(o.id != 1 or o.decision != "BUY" for o in rows(ml.result.list))
+
+
+def test_quick_scan_cheaper_listing_is_a_risk_note_and_older_browse_is_ignored():
+    lua, g, ml = check_client()
+    quick_scan(lua, g, [(1, 400)])
+    o = ml.result.top[1]
+    assert o.decision == "BUY" and o.max_buy == 500
+    assert any("listed at" in r and "Quick scan" in r for r in rows(o.risks))
+    # a click check after it is newer: the browse no longer applies
+    g.NOW = TS + 700
+    assert ml.Check(1)
+    g.SEARCH = ltable(lua, {"rows": [{"unitPrice": 500, "quantity": 20}, {"unitPrice": 1000, "quantity": 50}]})
+    lua.eval("fire")("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    lua.eval("flush")()
+    assert ml.result.live.quick == 0 and not any("Quick scan" in r for r in rows(ml.result.top[1].risks))
 
 
 def test_v13_click_check_without_answer_fails_and_keeps_the_scan():

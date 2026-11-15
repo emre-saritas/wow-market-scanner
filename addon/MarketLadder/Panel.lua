@@ -431,8 +431,9 @@ local function Build(page)
         local supply = o.supply and (atLeast .. Num(o.supply)) or "UNKNOWN"
         local remaining = o.supply and (atLeast .. Num(math.max(0, o.supply - (o.quantity or 0)))) or "UNKNOWN"
         local res = ML.result
-        local src = res and res.ladder_at and ("XE scan " .. Clock(res.ladder_at) .. ", " .. Age(res.ladder_at)) or "UNKNOWN"
+        local src = res and res.ladder_at and ((res.source == "Fletch" and "Fletch Market " or "XE scan ") .. Clock(res.ladder_at) .. ", " .. Age(res.ladder_at)) or "UNKNOWN"
         local c = ML.checks and ML.checks[o.id]
+        if o.live_from and o.ladder_at then src = "Live, " .. (o.live_from == "you" and "your" or (tostring(o.live_from) .. "'s")) .. " item page " .. Clock(o.ladder_at) .. ", " .. Age(o.ladder_at) end
         if c and c.state == "searching" then src = Tok("dim", "checking live...")
         elseif c and c.state == "done" then src = "Live check " .. Clock(c.at) .. ", " .. Age(c.at)
         elseif c and c.state == "failed" then src = src .. Tok("warning", " (live check failed)") end
@@ -518,7 +519,10 @@ local function Build(page)
         local fc = P.facts
         if res then
             local old = res.ladder_at and time() - res.ladder_at > 30 * 60
-            fc.scan.val:SetText(Clock(res.ladder_at) .. "  " .. Tok(old and "warning" or "dim", Age(res.ladder_at)))
+            local lv = res.live
+            -- (newer than the scan: item pages replace ladders, Fletch prices only check them)
+            local liveTxt = (lv and lv.at) and Tok("good", string.format("  live %s: %d pages, %d prices, %d quick", Clock(lv.at), lv.pages, lv.prices, lv.quick or 0)) or ""
+            fc.scan.val:SetText((res.source == "Fletch" and "Fletch " or "") .. Clock(res.ladder_at) .. "  " .. Tok(old and "warning" or "dim", Age(res.ladder_at)) .. liveTxt)
             fc.analysed.val:SetText(Num(res.analysed) .. Tok("dim", " items"))
             fc.gold.val:SetText(Gold(res.gold) .. Tok("dim", " / ") .. Gold(res.budget))
             fc.buy.val:SetText(Tok(res.counts.BUY > 0 and "good" or "dim", tostring(res.counts.BUY)) .. Tok("dim", "  of " .. TOP_N))
