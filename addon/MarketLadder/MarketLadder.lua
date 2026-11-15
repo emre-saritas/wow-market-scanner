@@ -8,7 +8,7 @@
 -- with what you post); nown[id] = auctions whose seller could not be read (counted as other sellers). The scan itself is XE's (A.DumpStart): this addon
 -- sends no query of its own and never buys or posts. WoW writes the file on /reload, logout or exit.
 -- A row's click checks that item live (ML.Check: the house's search, as XE Buy's click does): its ladder is replaced in
--- memory with a newer stamp and everything is analysed again. Not saved: the file keeps whole full scans only.
+-- memory with a newer stamp and that item is analysed again (ML.AnalyzeOne). Not saved: the file keeps whole full scans only.
 -- Blackwater history comes from History.lua (written by `python -m wow_market export-history`, read at login).
 
 local MAX_LEVELS, SLICE, ANALYZE_SLICE = 40, 4000, 50  -- 50 items ~7 ms a frame (V1.3 tries ~3x more plans)
@@ -401,108 +401,153 @@ end
 -- Analysis: the ladder through the engine, a slice a frame
 ------------------------------------------------------------------------
 local gen = 0
-function ML.Analyze()
+-- what one analysis works from: the ladder, the history, the config with today's gold -> run | nil (state failed)
+local function Prepare()
     local key = Key()
     if not key then return SetState("failed", "XE_Economy is not ready - open the auction house first.") end
     local lad = ML.live or LoadSaved(key) or FletchScan(key)
     if not lad then return SetState("failed", "No full scan yet - press Refresh at the auction house.") end
     ML.live = lad
-    gen = gen + 1
-    local myGen = gen
     local H, why = ML.History(key)
     local cfg = E.Config(MarketLadderDB.config)
     -- capital: never more than the gold you carry, the reserve kept back
     local money = Num(GetMoney and GetMoney() or nil)
     if money then cfg.budget = math.max(0, math.min(cfg.budget, money - cfg.reserve)) end
     local now = time()
-    local ctx = { now = now, ladder_at = lad.at, hist_at = H and H.at or nil, scan_warning = lad.warning }
+    return { key = key, lad = lad, H = H, why = why, cfg = cfg, money = money, now = now, getLadder = FletchLadders(key),
+        ctx = { now = now, ladder_at = lad.at, hist_at = H and H.at or nil, scan_warning = lad.warning } }
+end
 
-    -- Full: the items Blackwater has history for. Live-Only: every item on the ladder at or under the per-item cap.
-    local items = {}
-    local getLadder = FletchLadders(key)
+-- one item as the engine takes it -> item | nil (not analysed)
+-- Full: the items Blackwater has history for. Live-Only: every item on the ladder at or under the per-item cap.
+local function Item(run, id)
+    local lad, H, it = run.lad, run.H, nil
     if H then
-        for id, h in pairs(H.items) do
-            h = FreshSales(getLadder, id, h, H.at)
-            items[#items + 1] = { id = id, name = h.nm or lad.names[id], class = h.cl, subclass = h.sc, vendor = h.v,
-                stackable = h.st, ladder = lad.ladders[id] or {}, h = h,
-                own = lad.own and (lad.own[id] or {}) or nil, cut = lad.cut and lad.cut[id], nown = lad.nown and lad.nown[id],
-                at = lad.checked and lad.checked[id] }
-        end
+        local h = H.items[id]
+        if not h then return nil end
+        h = FreshSales(run.getLadder, id, h, H.at)
+        it = { id = id, name = h.nm or lad.names[id], class = h.cl, subclass = h.sc, vendor = h.v,
+            stackable = h.st, ladder = lad.ladders[id] or {}, h = h }
     else
-        for id, l in pairs(lad.ladders) do
-            if #l >= 2 and l[1].p <= cfg.max_per_item then
-                local f = ItemFacts(id) or {}
-                items[#items + 1] = { id = id, name = lad.names[id] or f.name, class = f.class, subclass = f.subclass,
-                    vendor = f.vendor, stackable = f.stackable, ladder = l, tier = Tier(id),
-                    own = lad.own and (lad.own[id] or {}) or nil, cut = lad.cut and lad.cut[id], nown = lad.nown and lad.nown[id],
-                    at = lad.checked and lad.checked[id] }
-            end
-        end
+        local l = lad.ladders[id]
+        if not (l and #l >= 2 and l[1].p <= run.cfg.max_per_item) then return nil end
+        local f = ItemFacts(id) or {}
+        it = { id = id, name = lad.names[id] or f.name, class = f.class, subclass = f.subclass,
+            vendor = f.vendor, stackable = f.stackable, ladder = l, tier = Tier(id) }
     end
-    if getLadder then for _, it in ipairs(items) do LiveLadder(getLadder, it, lad.at) end end
-    for _, it in ipairs(items) do QuickTrim(it, lad.at) end
+    it.own, it.cut, it.nown = lad.own and (lad.own[id] or {}) or nil, lad.cut and lad.cut[id], lad.nown and lad.nown[id]
+    it.at = lad.checked and lad.checked[id]
+    if run.getLadder then LiveLadder(run.getLadder, it, lad.at) end
+    QuickTrim(it, lad.at)
     -- (history now ships every item with sales: one nobody sells now has nothing to buy - not analysed, unless a
     -- Quick scan saw it listed since)
-    local listed, histN = {}, #items
-    for _, it in ipairs(items) do if #it.ladder > 0 or it.quick then listed[#listed + 1] = it end end
-    items = listed
+    if #it.ladder == 0 and not it.quick then return nil end
+    return it
+end
+
+local function Analyse1(run, it)
+    local ok, o = pcall(E.Analyze, it, run.cfg, run.ctx)
+    if not ok then return nil end
+    o.live_from = it.from
+    if it.quick then QuickNote(o, it.quick) end
+    FletchCheck(o, run.key, it.at or run.lad.at, run.now)
+    return o
+end
+
+local Finish
+function ML.Analyze()
+    local run = Prepare()
+    if not run then return end
+    gen = gen + 1
+    local myGen = gen
+    local items, histN = {}, 0
+    for id in pairs(run.H and run.H.items or run.lad.ladders) do
+        histN = histN + 1
+        items[#items + 1] = Item(run, id)
+    end
     local opps, i = {}, 0
     local function Slice()
         if myGen ~= gen then return end
         local stop = math.min(#items, i + ANALYZE_SLICE)
         while i < stop do
             i = i + 1
-            local ok, o = pcall(E.Analyze, items[i], cfg, ctx)
-            if ok then
-                o.live_from = items[i].from
-                if items[i].quick then QuickNote(o, items[i].quick) end
-                FletchCheck(o, key, items[i].at or lad.at, now)
-                opps[#opps + 1] = o
-            end
+            opps[#opps + 1] = Analyse1(run, items[i])
         end
         ML.progress = { "Analysing", i, #items }
         Changed()
         if i < #items then return C_Timer.After(0, Slice) end
-        local picked, others, spent = E.Allocate(items, opps, cfg, ctx)
-        -- (what arrived after the full scan: guild/own item pages and Fletch prices, so the tab shows it is current)
-        local live = { pages = 0, prices = 0, quick = 0 }
-        for _, it in ipairs(items) do
-            if it.from then live.pages = live.pages + 1; live.at = math.max(live.at or 0, it.at) end
-            if it.quick then live.quick = live.quick + 1; live.at = math.max(live.at or 0, it.quick.at) end
-        end
-        for _, o in ipairs(opps) do
-            if o.live_price_at then live.prices = live.prices + 1; live.at = math.max(live.at or 0, o.live_price_at) end
-        end
-        local counts = { BUY = #picked, WATCH = 0, AVOID = 0 }
-        local rej = {}
-        for _, o in ipairs(others) do
-            counts[o.decision] = counts[o.decision] + 1
-            for _, r in ipairs(o.rejections) do rej[r] = (rej[r] or 0) + 1 end
-        end
-        ML.progress = nil
-        AlertNewBuys(ML.result, picked)
-        local list = E.Top(picked, others, 30)
-        local check = QuickCandidates(items, opps, list)
-        ML.result = {
-            at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
-            hist_at = H and H.at or nil, hist_items = H and histN or 0, warning = lad.warning, gold = money,
-            budget = cfg.budget, fee = cfg.ah_fee, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
-            top = E.Top(picked, others, cfg.top),
-            list = list,    -- the panel's "show more" (the same order, further down)
-            check = check,  -- cheaper since the full scan (Quick scan): click for a live check
-        }
-        SetState("done", nil)
-        -- (a Quick scan just ended: its cheaper items are checked live one by one, no click each)
-        if ML.autoAfter and #check > 0 then
-            ML.autoAfter = nil
-            local ids = {}
-            for _, o in ipairs(check) do ids[#ids + 1] = o.id end
-            ML.AutoCheck(ids)
-        end
-        ML.autoAfter = nil
+        Finish(run, items, opps, histN)
     end
     SetState("analysing", "Analysing")
     Slice()
+end
+
+-- one item analysed again (its row's live check), the rest kept from the last analysis; allocation runs again since
+-- the budget is shared. An analysis under way or none yet: the whole list instead.
+function ML.AnalyzeOne(id)
+    local last = ML.last
+    if not last or ML.state == "analysing" or last.lad ~= ML.live then return ML.Analyze() end
+    local run = Prepare()
+    if not run then return end
+    gen = gen + 1  -- (a background analysis queued behind this one starts from the new data)
+    local it = Item(run, id)
+    local o = it and Analyse1(run, it)
+    local items, opps = {}, {}
+    for _, x in ipairs(last.items) do if x.id ~= id then items[#items + 1] = x end end
+    for _, x in ipairs(last.opps) do if x.id ~= id then opps[#opps + 1] = x end end
+    if o then items[#items + 1] = it; opps[#opps + 1] = o end
+    Finish(run, items, opps, last.histN)
+end
+
+Finish = function(run, items, opps, histN)
+    local H, why, cfg, ctx, lad, now, money = run.H, run.why, run.cfg, run.ctx, run.lad, run.now, run.money
+    -- (kept as the engine gave them: Allocate rejects into its opps - decision, rejections, risks - and swaps
+    -- smaller plans in, so a later AnalyzeOne must not start from those)
+    local kept = {}
+    for i, o in ipairs(opps) do
+        local c = {}
+        for k, v in pairs(o) do c[k] = v end
+        c.rejections, c.risks = { unpack(o.rejections) }, { unpack(o.risks) }
+        kept[i] = c
+    end
+    ML.last = { items = items, opps = kept, histN = histN, lad = lad }
+    local picked, others, spent = E.Allocate(items, opps, cfg, ctx)
+    -- (what arrived after the full scan: guild/own item pages and Fletch prices, so the tab shows it is current)
+    local live = { pages = 0, prices = 0, quick = 0 }
+    for _, it in ipairs(items) do
+        if it.from then live.pages = live.pages + 1; live.at = math.max(live.at or 0, it.at) end
+        if it.quick then live.quick = live.quick + 1; live.at = math.max(live.at or 0, it.quick.at) end
+    end
+    for _, o in ipairs(opps) do
+        if o.live_price_at then live.prices = live.prices + 1; live.at = math.max(live.at or 0, o.live_price_at) end
+    end
+    local counts = { BUY = #picked, WATCH = 0, AVOID = 0 }
+    local rej = {}
+    for _, o in ipairs(others) do
+        counts[o.decision] = counts[o.decision] + 1
+        for _, r in ipairs(o.rejections) do rej[r] = (rej[r] or 0) + 1 end
+    end
+    ML.progress = nil
+    AlertNewBuys(ML.result, picked)
+    local list = E.Top(picked, others, 30)
+    local check = QuickCandidates(items, opps, list)
+    ML.result = {
+        at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
+        hist_at = H and H.at or nil, hist_items = H and histN or 0, warning = lad.warning, gold = money,
+        budget = cfg.budget, fee = cfg.ah_fee, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
+        top = E.Top(picked, others, cfg.top),
+        list = list,    -- the panel's "show more" (the same order, further down)
+        check = check,  -- cheaper since the full scan (Quick scan): click for a live check
+    }
+    SetState("done", nil)
+    -- (a Quick scan just ended: its cheaper items are checked live one by one, no click each)
+    if ML.autoAfter and #check > 0 then
+        ML.autoAfter = nil
+        local ids = {}
+        for _, o in ipairs(check) do ids[#ids + 1] = o.id end
+        ML.AutoCheck(ids)
+    end
+    ML.autoAfter = nil
 end
 
 -- the most gold put into one item (the panel's box), saved per account; the engine's default until set
@@ -579,7 +624,7 @@ local function Answered(id, key, kind)
     lad.cut = lad.cut or {}; lad.cut[id] = cut
     lad.nown = lad.nown or {}; lad.nown[id] = nil
     if lad.own then lad.own[id] = own end
-    ML.Analyze()
+    ML.AnalyzeOne(id)  -- (only this item: the rest has not changed)
 end
 
 local function Send(id)
@@ -715,6 +760,19 @@ local function Recheck(now)
     end)
 end
 
+-- Live: XE's Quick scan (browse only: each item's lowest price, no full-scan ladder) started again every LIVE_EVERY s
+-- while the house is open and idle; its OnScanDone re-analyses, so the tab stays current. Skipped while anything else
+-- searches (a full scan, our live checks, XE's own scan or Watch), on a client that wants a click per search, and
+-- after you stopped a scan yourself (your next Quick scan turns it back on).
+local LIVE_EVERY = 15
+local function LiveScan()
+    local A = XE()
+    if not (A and A.open and A.ScanStart and A.ScanState and ML.result) then return end
+    if Busy() or ML.auto or NeedsClick() or (A.Dumping and A.Dumping()) or (A.deals and A.deals.watch) then return end
+    local st = A.ScanState()
+    if st == "idle" or st == "done" then A.ScanStart() end
+end
+
 local function Hook(_, event)
     if event == "AUCTION_HOUSE_CLOSED" then return Recheck() end
     -- (a moment after login: XE's realm key is known by then; Fletch's OnUpdate below tries again)
@@ -730,6 +788,7 @@ local function Hook(_, event)
         ML.autoAfter = true
         Recheck(true)  -- (the player asked for it: at once, not after the background gap)
     end
+    if C_Timer.NewTicker then C_Timer.NewTicker(LIVE_EVERY, LiveScan) end
     local was = A.OnDumpDone
     A.OnDumpDone = function(ok, why, ...)
         if was then was(ok, why, ...) end

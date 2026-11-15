@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.18.0
+- Clicking a row re-analyses only that item (the rest of the list is kept), so the click answers at once instead of running the whole analysis.
+- Live tab: while the auction house is open, XE's Quick scan runs again every 15 s (lowest prices only, no full scan) and the list is analysed after each one. It waits while a full scan, a live check or XE's Watch is searching, and stays off after you stop a scan yourself.
+
 ## 10.17.0
 - A Quick scan updates the tab again when it ends. If the tab was busy at that moment (e.g. analysing a guild update), the Quick scan's prices were dropped and nothing changed until a row click; it now re-analyses as a row click does.
 
