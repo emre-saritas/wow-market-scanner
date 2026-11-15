@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.21.0
+- Expected profit now counts only the units buyers are expected to take in 24 h; the rest are valued at vendor price instead of being counted as sold. Items where many units would sit unsold now show as AVOID instead of WATCH.
+- The quantity to buy is the one with the best balance of expected and cautious (conservative) profit, not simply the most expected gold, so a bigger position whose downside grows faster than its gain is no longer picked.
+
 ## 10.20.0
 - The progress bar under the status line is gone: the line itself still says what is running and how far (e.g. Analysing 12 / 40), without a bar flashing on every live check.
 

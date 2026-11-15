@@ -66,7 +66,8 @@ Tests (no network): `uv run pytest`
    in the JSON lists every input.
 6. **P&L**: `net = revenue × (1 − fee) − cost − expected deposit loss`, scenarios:
    - optimistic: all demand incl. all "possible" sales, cap = higher reference price;
-   - base: the target above;
+   - base: the target above, but only the coverage share (`floor(qty × min(1, coverage))`) sells in the window; the
+     units left are held and valued at vendor price;
    - conservative: undercut the cheapest remaining listing, sell only the coverage share, vendor the rest.
 7. **Score** (0–1, weights configurable): liquidity (coverage + volume), stability (72 h volatility, 24 h vs prior 48 h
    trend), profit (half ROI, half absolute gold), competition, downside. `risk_score = 100 × (1 − score)`.
@@ -74,7 +75,8 @@ Tests (no network): `uv run pytest`
    downtrend, conservative loss within limit, data fresh and complete, (Armor/Weapon/Recipe) enough sales, **and**
    the buy plan and competing units come from a fresh in-game ladder. Each failed rule is recorded in `rejections`.
    **Chosen plan**: among the plans that pass the quantity rules (liquidity, conservative loss, ROI, min profit), the
-   one with the most expected net gold (ties: the smaller position). If none passes, the one closest to passing
+   one with the best cautious balance, base + conservative net (ties: more base net, then the smaller position), not
+   the most base gold: a bigger position whose downside grows faster than its gain loses. If none passes, the one closest to passing
    (fewest failed rules, liquidity first), so the item stays WATCH/AVOID. Item rules (trend, stale data, rare buyers)
    apply to every quantity. `quantity_note` explains the choice; `quantity_options` (JSON) lists the chosen plan and the
    five best others.

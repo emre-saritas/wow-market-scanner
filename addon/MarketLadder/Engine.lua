@@ -264,16 +264,19 @@ local function Why(pl)
     return table.concat(out, ", ")
 end
 
+local function Balance(pl) return pl.base.net + pl.conservative.net end  -- analyzer._balance
 local function At(pl) return pl.qty .. " units at " .. Money(pl.target) end
 
 -- why this quantity (analyzer._quantity_note, same text)
 local function QtyNote(best, top, plans, safe)
     local span = #plans > 1 and (plans[1].qty .. "-" .. plans[#plans].qty) or tostring(plans[1].qty)
     if safe then
-        local note = string.format("%s selected: most expected net (%s) of %d plans checked (%s units) within the liquidity, conservative-loss, ROI and profit limits",
-            At(best), Money(best.base.net), #plans, span)
+        local note = string.format("%s selected: best base + conservative net (%s / %s) of %d plans checked (%s units) within the liquidity, conservative-loss, ROI and profit limits",
+            At(best), Money(best.base.net), Money(best.conservative.net), #plans, span)
         if top == best then return note end
-        return string.format("%s rejected (%s); %s", At(top), Why(top), note)
+        if #top.fails > 0 then return string.format("%s rejected (%s); %s", At(top), Why(top), note) end
+        return string.format("%s nets more (%s) but its conservative net is only %s; %s",
+            At(top), Money(top.base.net), Money(top.conservative.net), note)
     end
     local note = string.format("no plan of %s units passes the risk limits; %s comes closest (%s)", span, At(best), Why(best))
     if top == best then return note end
@@ -429,17 +432,19 @@ function E.Analyze(it, cfg, ctx, maxCost)
         local coverage = coverageAt(target, competing, pl.qty)
         local fill = clamp(coverage)
         local unsold = pl.qty - math.floor(pl.qty * fill)
-        local baseNet = NetAfterCut(target * pl.qty, cfg.ah_fee) - pl.cost - round(deposits(pl.qty) * (1 - fill))
+        local sold = pl.qty - unsold
+        -- only the units trusted buyers cover sell in the window; the rest are held, valued at vendor price
+        local baseNet = NetAfterCut(target * sold, cfg.ah_fee) + vendor * unsold - pl.cost
+            - round(deposits(pl.qty) * (1 - fill))
         local tOpt = E.PickTarget(rest, pl.qty, demandOpt, capOpt, own)
         tOpt = math.max(tOpt or target, target)
         local optNet = NetAfterCut(tOpt * pl.qty, cfg.ah_fee) - pl.cost
         local tCons = rest[1] and math.min(target, rest[1].p - 1) or target
-        local sold = pl.qty - unsold
         local consNet = NetAfterCut(tCons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - pl.cost
         return {
             qty = pl.qty, cost = pl.cost, max = pl.max, target = target, competing = competing, fill = fill,
             coverage = coverage, inflow = inflow,
-            base = { price = target, sold = pl.qty, net = baseNet, roi = Roi(baseNet, pl.cost) },
+            base = { price = target, sold = sold, net = baseNet, roi = Roi(baseNet, pl.cost) },
             optimistic = { price = tOpt, sold = pl.qty, net = optNet, roi = Roi(optNet, pl.cost) },
             conservative = { price = tCons, sold = sold, net = consNet, roi = Roi(consNet, pl.cost) },
         }
@@ -479,8 +484,8 @@ function E.Analyze(it, cfg, ctx, maxCost)
         return done(nil)
     end
 
-    -- most expected gold among the quantities that pass every quantity rule; none does: the one closest to passing
-    -- (fewest failed rules, liquidity first). The first plan wins ties, as Python's max()/min() (analyzer.analyze).
+    -- best base + conservative net (then base) among the quantities that pass every quantity rule; none does: the one
+    -- closest to passing (fewest failed rules, liquidity first). The first plan wins ties, as Python's max()/min().
     local best, top, anySafe = nil, nil, false
     for _, pl in ipairs(plans) do
         pl.liquidity = E.LiquidityClass(round(pl.coverage * 1000) / 1000, conf24)
@@ -490,7 +495,8 @@ function E.Analyze(it, cfg, ctx, maxCost)
     end
     for _, pl in ipairs(plans) do
         if anySafe then
-            if #pl.fails == 0 and (not best or pl.base.net > best.base.net) then best = pl end
+            if #pl.fails == 0 and (not best or Balance(pl) > Balance(best)
+                or (Balance(pl) == Balance(best) and pl.base.net > best.base.net)) then best = pl end
         elseif not best or CloserToSafe(pl, best) then best = pl end
     end
     o.qty_note = QtyNote(best, top, plans, anySafe)

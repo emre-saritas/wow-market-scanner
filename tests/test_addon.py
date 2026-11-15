@@ -103,6 +103,8 @@ CASES = {
     "kabob_gap": {"ladder": ((200, 87, 9), (300, 20, 2), (309, 200, 10)), "conf": 216, "poss": 165,
                   "vendor": 50, "history": [310] * 72, "usual": 310, "new24": 300, "removed24": 500},
     "undercut": {"conf": 40, "poss": 400, "vendor": 40},
+    # the bigger plan nets more but its conservative case is weaker: base + conservative picks the smaller one
+    "balance": {"ladder": ((300, 20, 4), (800, 60, 4), (850, 50, 10)), "conf": 200, "poss": 300, "vendor": 5},
 }
 
 

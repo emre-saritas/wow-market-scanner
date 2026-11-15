@@ -56,10 +56,12 @@ def test_expected_deposit_loss_and_low_liquidity():
     # trusted buyers = 50% of 30 = 15 vs 50 competing + 20 ours -> coverage 0.21; even undercutting the 50
     # (999c, only our 20 ahead) leaves 15/20 = 0.75x, so no price makes it liquid
     o = analyze(make_detail(conf=30, poss=400, vendor=40), CFG, NOW, MARKET_URL)
-    assert o.quantity == 20 and o.target_price == 1000
+    assert o.quantity == 5 and o.target_price == 1000  # every size loses; the smallest loses least
     assert round(o.liquidity_coverage, 3) == 0.214 and o.liquidity == "LOW"
-    assert o.net_profit == 19_000 - 10_000 - 126  # one auction of 20: max(1s, 40c*20%*20)=160c, times (1 - 0.214)
-    assert o.decision is Decision.WATCH and "liquidity" in o.rejections
+    # only floor(5 * 0.214) = 1 unit sells; 4 are held at vendor 40c; 1s deposit minimum lost times (1 - 0.214)
+    assert o.scenarios["base"].units_sold == 1
+    assert o.net_profit == 950 + 4 * 40 - 2_500 - 79
+    assert o.decision is Decision.AVOID and {"liquidity", "roi"} <= set(o.rejections)
     assert o.quantity_note.startswith("no plan of 5-20 units passes the risk limits")
 
 
@@ -69,8 +71,20 @@ def test_undercut_target_when_the_demand_target_is_illiquid():
     assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 20, 999, 0)
     assert o.liquidity == "MEDIUM" and o.liquidity_coverage == 1.0
     # 1c lower but no expected deposit loss: the liquid plan also nets most, so nothing bigger was rejected
-    assert o.quantity_note.startswith("20 units at 9s 99c selected: most expected net (89s 81c) of 8 plans")
-    assert o.quantity_options[0]["target"] == 999 and "liquidity" in o.quantity_options[1]["fails"]
+    assert o.quantity_note.startswith("20 units at 9s 99c selected: best base + conservative net (89s 81c / 89s 81c) of 8 plans")
+    assert o.quantity_options[0]["target"] == 999
+    assert all("liquidity" in op["fails"] for op in o.quantity_options if op["target"] == 1000)
+
+
+def test_quantity_picks_best_base_plus_conservative_not_most_base():
+    d = make_detail(ladder=((300, 20, 4), (800, 60, 4), (850, 50, 10)), conf=200, poss=300, vendor=5)
+    o = analyze(d, CFG, NOW, MARKET_URL)
+    chosen = o.quantity_options[0]
+    big = next(op for op in o.quantity_options if op["qty"] == 50 and op["target"] == chosen["target"])
+    assert o.decision is Decision.BUY and o.quantity == 20 and not big["fails"]
+    assert big["net"] > chosen["net"]  # 50 nets most in the base case, but its downside drops more
+    assert big["net"] + big["conservative_net"] < chosen["net"] + chosen["conservative_net"]
+    assert o.quantity_note.startswith("50 units at 8s 49c nets more (1g 3s 27c) but its conservative net is only")
 
 
 def test_deposit_cost_per_auction_with_minimum():
@@ -217,9 +231,10 @@ KABOB = dict(ladder=((200, 87, 9), (250, 60, 6), (300, 61, 5), (309, 200, 10)), 
 def test_a_kabob_smaller_quantity_does_not_fix_liquidity():
     # 87 at 2s, 121 competing below the 3s 8c target, 216 / 165 inferred sales: 108 trusted buyers
     o = analyze(make_detail(**KABOB), CFG, NOW, MARKET_URL)
-    assert o.decision is Decision.WATCH and {"liquidity", "deposit_risk"} <= set(o.rejections)
+    # half the units go unsold at 0.49x, so the base case loses money too
+    assert o.decision is Decision.AVOID and {"liquidity", "deposit_risk", "roi"} <= set(o.rejections)
     at_308 = [op for op in o.quantity_options if op["target"] == 308 and op["max_buy"] == 200]
-    assert {op["qty"] for op in at_308} >= {27, 36, 45, 72, 87}  # smaller quantities were checked
+    assert {op["qty"] for op in at_308} >= {9, 18, 27, 36, 45}  # smaller quantities were checked
     # the 2s units we leave behind still sell before ours: coverage is the same at every size
     assert len({op["coverage"] for op in at_308}) == 1 and all("liquidity" in op["fails"] for op in at_308)
     assert o.quantity_note.startswith("no plan of 9-97 units passes the risk limits")
@@ -232,7 +247,8 @@ def test_a_kabob_becomes_buy_only_when_an_undercut_is_liquid():
     assert (o.decision, o.quantity, o.target_price, o.competing_below_target) == (Decision.BUY, 87, 299, 0)
     assert o.liquidity == "MEDIUM" and o.liquidity_coverage >= 1 and o.scenarios["conservative"].net_profit >= 0
     assert o.roi >= CFG.min_roi and o.net_profit >= CFG.min_profit and not o.rejections
-    assert o.quantity_note.startswith("87 units at 3s 8c rejected (liquidity LOW (0.94x)); 87 units at 2s 99c selected")
+    # the illiquid 3s 8c plan no longer nets most once its unsold units are counted
+    assert o.quantity_note.startswith("87 units at 2s 99c selected: best base + conservative net")
 
 
 def test_b_dynamite_downtrend_survives_a_smaller_quantity():

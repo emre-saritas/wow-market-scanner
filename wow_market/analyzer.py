@@ -359,8 +359,11 @@ def analyze(
         coverage = coverage_at(target, competing, qty)
         fill = _clamp(coverage)
         unsold = qty - math.floor(qty * fill)
-        base_profit = net_after_cut(target * qty, cfg.ah_fee) - cost - round(deposits(qty) * (1 - fill))
-        base = Scenario(target, qty, base_profit, roi(base_profit, cost))
+        sold = qty - unsold
+        # only the units trusted buyers cover sell in the window; the rest are held, valued at vendor price
+        base_profit = (net_after_cut(target * sold, cfg.ah_fee) + vendor * unsold - cost
+                       - round(deposits(qty) * (1 - fill)))
+        base = Scenario(target, sold, base_profit, roi(base_profit, cost))
 
         t_opt, _ = pick_target(rest, qty, demand_opt, cap_opt, own)
         t_opt = max(t_opt or target, target)
@@ -368,7 +371,6 @@ def analyze(
         optimistic = Scenario(t_opt, qty, opt_profit, roi(opt_profit, cost))
 
         t_cons = min(target, rest[0].price - 1) if rest else target
-        sold = qty - unsold
         cons_profit = net_after_cut(t_cons * sold, cfg.ah_fee) + vendor * unsold - deposits(unsold) - cost
         conservative = Scenario(t_cons, sold, cons_profit, roi(cons_profit, cost))
         return _Plan(qty, cost, max_price, target, competing, fill, coverage, inflow, base, optimistic, conservative)
@@ -403,9 +405,10 @@ def analyze(
         pl.liquidity = liquidity_class(round(pl.coverage, 3), conf24)  # rounded as _finish sees it
         pl.fails = _qty_fails(pl, cfg)
     safe = [pl for pl in plans if not pl.fails]
-    # Most expected gold among the quantities that pass every quantity rule; when none does, the one closest to
-    # passing (fewest failed rules, liquidity first). Ties keep the smaller position (plans grow in quantity).
-    best = (max(safe, key=lambda pl: pl.base.net_profit) if safe
+    # Best cautious balance (base + conservative net, i.e. their mean) among the quantities that pass every quantity
+    # rule; max conservative alone would always pick the smallest position whenever the conservative case loses.
+    # When none passes, the one closest to passing (fewest failed rules, liquidity first). Ties keep the smaller one.
+    best = (max(safe, key=lambda pl: (_balance(pl), pl.base.net_profit)) if safe
             else min(plans, key=lambda pl: (len(pl.fails), [c in pl.fails for c in QTY_RULES], -pl.base.net_profit)))
     o.quantity_note = _quantity_note(best, plans, bool(safe))
     others = sorted((pl for pl in plans if pl is not best), key=lambda pl: -pl.base.net_profit)[:5]
@@ -428,6 +431,10 @@ def analyze(
         "note": "coverage = trusted buyers / (competing + ours + fresh supply below us); a heuristic, not a probability",
     }
     return _finish(o, cfg, demand)
+
+
+def _balance(pl: _Plan) -> int:
+    return pl.base.net_profit + pl.conservative.net_profit
 
 
 def _qty_fails(pl: _Plan, cfg: ScanConfig) -> list[str]:
@@ -459,9 +466,15 @@ def _quantity_note(best: _Plan, plans: list[_Plan], safe: bool) -> str:
     top = max(plans, key=lambda pl: pl.base.net_profit)
     span = f"{plans[0].qty}-{plans[-1].qty}" if len(plans) > 1 else str(plans[0].qty)
     if safe:
-        note = (f"{_at(best)} selected: most expected net ({format_copper(best.base.net_profit)}) of {len(plans)} plans "
-                f"checked ({span} units) within the liquidity, conservative-loss, ROI and profit limits")
-        return note if top is best else f"{_at(top)} rejected ({_why(top)}); {note}"
+        note = (f"{_at(best)} selected: best base + conservative net ({format_copper(best.base.net_profit)} / "
+                f"{format_copper(best.conservative.net_profit)}) of {len(plans)} plans checked ({span} units) within the "
+                f"liquidity, conservative-loss, ROI and profit limits")
+        if top is best:
+            return note
+        if top.fails:
+            return f"{_at(top)} rejected ({_why(top)}); {note}"
+        return (f"{_at(top)} nets more ({format_copper(top.base.net_profit)}) but its conservative net is only "
+                f"{format_copper(top.conservative.net_profit)}; {note}")
     note = f"no plan of {span} units passes the risk limits; {_at(best)} comes closest ({_why(best)})"
     return note if top is best else f"{note}; {_at(top)} would net most but fails {_why(top)}"
 
