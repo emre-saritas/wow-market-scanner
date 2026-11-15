@@ -222,10 +222,11 @@ def _window(series, end: datetime, hours: float):
 
 
 def _history(detail: ItemDetail):
-    """Return (sales_7d_conf, sales_7d_poss, median_min_ask_72h, trend, cv, new_units_24h, removed_units_24h)."""
+    """Return (sales_7d_conf, sales_7d_poss, median_min_ask_72h, trend, cv, new_units_24h, removed_units_24h,
+    median_min_ask_24h)."""
     s = sorted(detail.series, key=lambda p: p.captured_at)
     if not s:
-        return None, None, None, None, None, None, None
+        return None, None, None, None, None, None, None, None
     end = s[-1].captured_at
     week = _window(s, end, 168)
     conf7 = sum(p.confirmed or 0 for p in week)
@@ -243,7 +244,8 @@ def _history(detail: ItemDetail):
     day = _window(s, end, 24)
     new24 = sum(p.new_units or 0 for p in day) if any(p.new_units is not None for p in day) else None
     removed24 = sum(p.removed_units or 0 for p in day) if any(p.removed_units is not None for p in day) else None
-    return conf7, poss7, median72, trend, cv, new24, removed24
+    median24 = round(statistics.median(recent)) if len(recent) >= 3 else None
+    return conf7, poss7, median72, trend, cv, new24, removed24, median24
 
 
 def analyze(
@@ -287,7 +289,7 @@ def analyze(
         o.missing.append("24h confirmed sales")
     if info.sell_price is None:
         o.missing.append("vendor sell value (deposit/downside unknown)")
-    conf7, poss7, median72, trend, cv, new24, removed24 = _history(detail)
+    conf7, poss7, median72, trend, cv, new24, removed24, median24 = _history(detail)
     o.sales_7d_confirmed, o.sales_7d_possible, o.trend, o.volatility = conf7, poss7, trend, cv
     if median72 is None:
         o.missing.append("recent price history")
@@ -331,7 +333,8 @@ def analyze(
 
     # --- reference price: resale is capped by what the market actually paid / listed recently
     refs = [r for r in (median72, cur.usual.get("3")) if r]
-    cap = round(min(refs)) if refs else None
+    # the last 24h's asks cap it too, so a falling price is not resold at its older level (only lowers the cap)
+    cap = round(min(refs + [median24] if median24 else refs)) if refs else None
     cap_opt = round(max(refs)) if refs else None
     o.reference_price = cap
 

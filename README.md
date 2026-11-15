@@ -47,7 +47,8 @@ Tests (no network): `uv run pytest`
    try every full level plus the counts 1, 2, 3, 5, 10, 15, 20, 30, 50 … 5000 inside a level (whole stacks only).
    Each quantity gets its own cost, max buy price, remaining ladder, target, competing units, liquidity and scenarios.
 4. **Target price**: the highest undercut price (`next level − 1c`) not above the **reference price**
-   (min of the 72 h median lowest ask and Blackwater's 3-day usual price) where
+   (min of the 72 h median lowest ask, Blackwater's 3-day usual price and the last 24 h's median lowest ask, so a
+   falling price is not resold at its older level; a rising one changes nothing) where
    `competing units at/below target + our qty ≤ demand`. Historical prices alone never set the target.
    Competing = every unit left at or below the target after our purchase, including what remains of the level we
    buy from (e.g. 600 @ 49c, we buy 200 → 400 compete), units exactly at the target, and your own existing listings at

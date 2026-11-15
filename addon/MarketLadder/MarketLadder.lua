@@ -163,6 +163,25 @@ local function ItemFacts(id)
     return { name = name, class = class, subclass = subclass, stackable = (Num(stack) or 1) > 1, vendor = Num(sell) }
 end
 
+-- chat line + sound for each item that became BUY since the last result; none for the first result (login, /reload)
+local function AlertNewBuys(prev, picked)
+    if not prev then return end
+    local was = {}
+    for _, o in ipairs(prev.list or {}) do if o.decision == "BUY" then was[o.id] = true end end
+    local any = false
+    for _, o in ipairs(picked) do
+        if not was[o.id] then
+            any = true
+            local link
+            if GetInfo then link = select(3, pcall(GetInfo, o.id)) end
+            Say(string.format("BUY %s - %d at <= %s, relist at %s", type(link) == "string" and link or o.name,
+                o.quantity, E.Money(o.max_buy), E.Money(o.target)))
+        end
+    end
+    local play, kit = rawget(_G, "PlaySound"), rawget(_G, "SOUNDKIT")
+    if any and play and kit and kit.READY_CHECK then pcall(play, kit.READY_CHECK) end
+end
+
 local function Tier(id)
     local A = XE()
     if not (A and A.DemandVerdict) then return nil end
@@ -407,10 +426,11 @@ function ML.Analyze()
             for _, r in ipairs(o.rejections) do rej[r] = (rej[r] or 0) + 1 end
         end
         ML.progress = nil
+        AlertNewBuys(ML.result, picked)
         ML.result = {
             at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
             hist_at = H and H.at or nil, hist_items = H and #items or 0, warning = lad.warning, gold = money,
-            budget = cfg.budget, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
+            budget = cfg.budget, fee = cfg.ah_fee, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
             top = E.Top(picked, others, cfg.top),
             list = E.Top(picked, others, 30),    -- the panel's "show more" (the same order, further down)
         }

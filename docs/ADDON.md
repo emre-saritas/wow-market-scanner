@@ -60,7 +60,7 @@ be on; whatever branch is checked out is what ships.
 Developing (a copy into AddOns by hand): the copy brings the empty stub, so run
 `uv run python -m wow_market export-history` (writes the installed folder's `History.lua`) and `/reload`.
 
-## The panel (V1.1)
+## The panel (V1.4)
 
 Drawn with XE's own UI kit (`XEQoL.UI`: theme colours, `Caps` / `Row` / `Scroll`, money text), on an opaque face so
 nothing behind it shows through. It only shows what the engine decided; it computes no decision.
@@ -70,6 +70,13 @@ nothing behind it shows through. It only shows what the engine decided; it compu
 | Market status | realm (`EU Horde | Normal PvE`), last scan + age, Blackwater history + age, analysed items, gold / budget, BUY count; **Refresh Opportunities** (Ready → Scanning... → Analysing... → back), a progress bar while it runs, one message line (AH closed, no scan yet, failed, 15-min wait, Live-Only, incomplete or old results). During a refresh the previous results stay, marked with their time. |
 | Opportunities | top 5 (Show more: up to 30, scrolled): icon + name in quality colour, Buy, Qty, **Cost** (the engine's total), Target, Net profit (green / red), ROI, **Comp.** (other players' units at/below target from the live scan; `UNKNOWN`, never 0, when the scan is too old), **Risk** and **Conf.** as two columns (`UNKNOWN` when missing), Decision. Narrow (XE's own ~510 window, below 730): Buy, Target and ROI move to the detail so the name stays readable. Hover **Decision**: the engine's rule categories in importance order (`scan.py` REJECTION_ORDER) and its own risk lines. Hover a name: the game's item tooltip; shift-click links. No BUY: "No safe opportunities right now." and the WATCH rows under it. |
 | Detail | the item link; the verdict line on top (`WATCH - Profit potential exists, but net ROI below minimum.`), built from the engine's categories; **Trade plan** (unit buy price, quantity, total cost, target, net, net ROI) and **Market analysis** (current supply, remaining after purchase, competition at/below target split into other sellers / your existing listings (`>= N` when the target is past the cut ladder: `ladder_truncated`, no BUY), supply data source and age, estimated 24 h activity as "hi-conf / possible", 72 h trend, liquidity, data confidence); then `Quantity:` (why this quantity and price were chosen over the other plans checked), the engine's + reasons, - risks, ? missing. Blackwater's "confirmed" is shown as "higher-confidence inferred" with a tooltip: it is inferred from listing movements, not transactions. A cut ladder shows supply as `>= N`. **Show in XE Buy** opens XE Buy searched for the item. Clicking a row also **checks the item live** (`ML.Check`: one `C_AuctionHouse.SendSearchQuery` from the click, as XE Buy does, sent once more after 3 s, given up after 10 s): its ladder (yours apart; a partial first page = cut past its dearest price) replaces the scan's in memory with its own stamp, everything is analysed again and Supply data says `Live check HH:MM`. Not saved to the file. If the item is no longer BUY/WATCH it stays selected and says so. |
+
+V1.4 additions: the detail's first line for a WATCH row is **Next:** one action picked from its categories (a
+profit/ROI failure or a falling price outranks data gaps, which outrank "small test only" for liquidity / deposit / rare
+buyer, which outranks budget/category/top-5), and the trade plan has **Break-even sell price** =
+`ceil(cost / qty / (1 - ah_fee))` (deposits are refunded on a sale). After each analysis, every item that became BUY
+since the previous result gets one chat line (`BUY <link> - N at <= X, relist at Y`) and one `SOUNDKIT.READY_CHECK`;
+the first result of a session (login, `/reload`) is silent.
 
 The selection survives a refresh when the item is still listed. Progress ticks redraw only the status part; the
 table is redrawn when a new result arrives, the view changes or an item's icon arrives from the server.

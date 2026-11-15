@@ -1,5 +1,11 @@
 # Changelog
 
+## 10.8.0
+- Falling prices: the target is now capped by the last 24 hours' lowest asks too, so an item whose price has dropped is no longer shown with a target from its older, higher level (it gets a realistic target or drops out).
+- WATCH rows say what to do next in the detail ("Next: ..."): skip, wait for the downtrend to end, check live, test small, or buy if gold allows.
+- The trade plan shows the break-even sell price: the lowest unit price that gets your cost back after the house cut.
+- When a Refresh, Quick scan, guild update or row check turns an item into a BUY, a chat line and a sound tell you (not on login or /reload).
+
 ## 10.7.0
 - XE's Quick scan updates the Opportunities tab when it finishes: an item whose lowest price is now above the full scan's cheap levels drops those levels (bought or cancelled) and is planned again; a cheaper new listing is shown as a risk note.
 - The scan line counts them: "live HH:MM: N pages, N prices, N quick".

@@ -14,13 +14,13 @@ from .models import ItemDetail
 def summarize(d: ItemDetail) -> dict:
     """The analyzer's inputs except the ladder; keys are short because the file holds ~800 items. None is left out."""
     cur, info = d.current, d.item
-    conf7, poss7, median72, trend, cv, new24, removed24 = _history(d)
+    conf7, poss7, median72, trend, cv, new24, removed24, median24 = _history(d)
     usual3 = cur.usual.get("3")
     rec = {
         "nm": info.name, "cl": info.class_name, "sc": info.subclass_name, "st": info.stackable, "v": info.sell_price,
         "c24": cur.confirmed_24h, "p24": cur.possible_24h, "c7": conf7, "p7": poss7,
         "rm": cur.removed_24h if cur.removed_24h is not None else removed24, "nw": new24,
-        "med": median72, "us3": round(usual3) if usual3 else None,
+        "med": median72, "m24": median24, "us3": round(usual3) if usual3 else None,
         "tr": round(trend, 4) if trend is not None else None, "cv": round(cv, 4) if cv is not None else None,
     }
     return {k: v for k, v in rec.items() if v is not None}

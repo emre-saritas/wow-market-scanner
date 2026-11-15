@@ -48,6 +48,15 @@ local WHY = {
     correlated = "Similar item already selected", budget = "Does not fit the remaining budget",
     rank = "Ranked below the selected BUYs (top 5 limit)",
 }
+-- a WATCH row's next step; the first group with a category wins (a falling price outranks "buy fewer")
+local NEXT = {
+    { { "roi", "min_profit", "no_plan" }, "Profit too thin for the risk: skip it." },
+    { { "trend" }, "Price is falling: wait for a refresh that no longer shows the downtrend." },
+    { { "stale_data", "ladder_unverified", "ladder_truncated", "no_history" },
+        "The data cannot confirm it now: click the row for a live check, or Refresh after the scan wait." },
+    { { "liquidity", "deposit_risk", "rare_buyer" }, "Small test only: fewer units than planned, listed at the target." },
+    { { "correlated", "budget", "rank" }, "Passes every rule, left out only by budget, category or the top 5: buy it if your gold allows." },
+}
 local ACTIVITY_TIP = "Blackwater infers these from listings that disappeared between its scans: \"higher-confidence\" when a listing vanished well before it ran out, \"possible\" when it could also have been cancelled or expired. They are not auction house transaction records."
 
 local function Hex(token) return "|c" .. NS.ThemeHex(token) end
@@ -95,6 +104,20 @@ function V.Reasons(o)
     for _, r in ipairs(o.rejections or {}) do has[r] = true end
     for _, k in ipairs(ORDER) do if has[k] then out[#out + 1] = WHY[k] end end
     return out
+end
+function V.Next(o)
+    if o.decision ~= "WATCH" then return nil end
+    local has = {}
+    for _, r in ipairs(o.rejections or {}) do has[r] = true end
+    for _, g in ipairs(NEXT) do
+        for _, k in ipairs(g[1]) do if has[k] then return g[2] end end
+    end
+    return nil
+end
+-- lowest unit price that gets the cost back after the house cut (deposits are refunded on a sale)
+function V.BreakEven(o, fee)
+    if (o.quantity or 0) == 0 or not o.cost or not fee then return nil end
+    return math.ceil(o.cost / o.quantity / (1 - fee))
 end
 -- one line: the decision and its main reason (BUY: what it rests on)
 function V.Verdict(o)
@@ -423,6 +446,8 @@ local function Build(page)
             { "Quantity", planned and Num(o.quantity) or "N/A" },
             { "Total cost", planned and Gold(o.cost, 3) or "N/A" },
             { "Target sell price", Gold(o.target, 3) },
+            { "Break-even sell price", planned and Gold(V.BreakEven(o, ML.result and ML.result.fee), 3) or "N/A",
+                { "Break-even", "The lowest unit price that gets your cost back after the house cut. Deposits are refunded when it sells." } },
             { "Expected net profit", net },
             { "Net ROI", planned and Pct(o.roi) or "N/A" },
         }
@@ -480,6 +505,8 @@ local function Build(page)
         local plan, mkt = P.DetailLines(o)
         Fill(P.plan, plan); Fill(P.mkt, mkt)
         local L = {}
+        local nxt = V.Next(o)
+        if nxt then L[#L + 1] = Tok("warning", "Next: ") .. nxt end
         if o.qty_note then L[#L + 1] = Tok("dim", "Quantity: ") .. o.qty_note end
         for _, r in ipairs(o.reasons) do L[#L + 1] = Tok("good", "+ ") .. Wording(r) end
         for _, r in ipairs(o.risks) do L[#L + 1] = Tok("danger", "- ") .. Wording(r) end

@@ -402,7 +402,12 @@ function E.Analyze(it, cfg, ctx, maxCost)
     local refs = {}
     for _, r in ipairs({ h.med or false, h.us3 or false }) do if r and r ~= 0 then refs[#refs + 1] = r end end
     local cap, capOpt
-    if #refs > 0 then cap, capOpt = round(math.min(unpack(refs))), round(math.max(unpack(refs))) end
+    if #refs > 0 then
+        capOpt = round(math.max(unpack(refs)))
+        -- the last 24h's asks cap it too, so a falling price is not resold at its older level (only lowers the cap)
+        if h.m24 and h.m24 ~= 0 then refs[#refs + 1] = h.m24 end
+        cap = round(math.min(unpack(refs)))
+    end
     o.reference = cap
 
     local vendor = it.vendor or 0
