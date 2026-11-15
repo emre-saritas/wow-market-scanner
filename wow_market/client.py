@@ -4,7 +4,7 @@ import asyncio
 
 import httpx
 
-from .models import ItemDetail, ListEntry, Market
+from .models import ItemDetail, ListEntry, Market, SharedSales
 
 BASE_URL = "https://blackwater.exchange"
 USER_AGENT = "wow-market-scanner/0.1 (personal, low-frequency)"
@@ -83,3 +83,6 @@ class BlackwaterClient:
 
     async def item(self, market: str, item_id: int) -> ItemDetail:
         return ItemDetail.model_validate(await self.get_json(f"/v1/markets/{market}/items/{item_id}"))
+
+    async def shared_sales(self, market: str, item_id: int) -> SharedSales:
+        return SharedSales.model_validate(await self.get_json(f"/v1/markets/{market}/items/{item_id}/shared"))

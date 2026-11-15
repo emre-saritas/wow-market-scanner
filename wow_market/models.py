@@ -49,6 +49,7 @@ class ItemInfo(_Model):
     quality: str | None = None
     class_name: str | None = None
     subclass_name: str | None = None
+    stackable: bool | None = None
     sell_price: Copper | None = None  # vendor sell value
 
 
@@ -75,6 +76,23 @@ class SeriesPoint(_Model):
     confirmed: int | None = None
     possible: int | None = None
     minimum_ask_copper: Copper | None = None
+    new_units: int | None = None
+    removed_units: int | None = None
+
+
+class SharedSales(_Model):
+    """/items/{id}/shared: real sale prices players share from their ledger addon (anonymous, min N sellers)."""
+
+    available: bool = False
+    days: int | None = None
+    sales: int | None = None
+    units: int | None = None
+    sellers: int | None = None
+    minimum_sellers: int | None = None
+    last_at: datetime | None = None
+    low_unit_copper: Copper | None = None
+    median_unit_copper: Copper | None = None
+    high_unit_copper: Copper | None = None
 
 
 class ItemDetail(_Model):
@@ -83,3 +101,8 @@ class ItemDetail(_Model):
     ladder: list[LadderLevel] = Field(default_factory=list)
     series: list[SeriesPoint] = Field(default_factory=list)
     captured_at: datetime | None = None
+    # set from the in-game ladder only: price of the first level not saved (None = ladder complete), your own
+    # listings (None = not tracked) and auctions whose seller was unreadable (counted in `ladder`)
+    ladder_cut: int | None = None
+    own_ladder: list[LadderLevel] | None = None
+    own_unknown: int = 0
