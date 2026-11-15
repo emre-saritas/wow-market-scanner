@@ -110,34 +110,60 @@ local function Read(key, startedAt)
         reading = false
         ML.Analyze()
     end
+    -- rows whose item data was not cached (hasAllInfo false): read again once it loads, as Auctionator's full scan does
+    -- (read as they were, their count / buyout can be missing: auctions dropped or stacks counted as 1)
+    local late, waited = {}, 0
+    local Load = C_Item and C_Item.RequestLoadItemDataByID
+    -- -> false when the row is deferred
+    local function Row(idx, final)
+        local ok, name, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID, all = pcall(AH.GetReplicateItemInfo, idx)
+        if ok and Num(itemID) and all == false and not final then
+            if Load then pcall(Load, itemID) end
+            return false
+        end
+        count, buyout, itemID = Num(count) or 1, Num(buyout), Num(itemID)
+        if not ok or not itemID then bad = bad + 1
+        elseif buyout and buyout > 0 then
+            -- unit price rounded to copper: a stack's buyout / its count
+            local unit = math.floor(buyout / math.max(1, count) + 0.5)
+            local own = Mine(owner)
+            if own == nil then nown[itemID] = (nown[itemID] or 0) + 1 end
+            local into = own and mine or agg
+            local levels = into[itemID]
+            if not levels then levels = {}; into[itemID] = levels end
+            local l = levels[unit]
+            if not l then l = { 0, 0 }; levels[unit] = l end
+            l[1], l[2] = l[1] + count, l[2] + 1
+            if not names[itemID] and type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
+                names[itemID] = name
+            end
+        end
+        return true
+    end
+    local LATE_TRIES = 25  -- every 0.2 s: 5 s at most, then the rest read as they are
+    local function Late(try)
+        if A and not A.open then reading = false; return SetState("failed", "The auction house closed during the read - scan incomplete, last results kept.") end
+        local still = {}
+        for _, idx in ipairs(late) do if not Row(idx, try >= LATE_TRIES) then still[#still + 1] = idx end end
+        late = still
+        if #late > 0 then return C_Timer.After(0.2, function() Late(try + 1) end) end
+        if waited > 0 then Say(string.format("full scan: %d auctions waited for item data", waited)) end
+        ML.progress = nil
+        Save()
+    end
     local function Slice()
         -- (the house closed mid-read: the list is gone, what was read is partial - not kept)
         if A and not A.open then reading = false; return SetState("failed", "The auction house closed during the read - scan incomplete, last results kept.") end
         local stop = math.min(n, i + SLICE)
         while i < stop do
-            local ok, name, _, count, _, _, _, _, _, _, buyout, _, _, _, owner, _, _, itemID = pcall(AH.GetReplicateItemInfo, i)
-            count, buyout, itemID = Num(count) or 1, Num(buyout), Num(itemID)
-            if not ok or not itemID then bad = bad + 1
-            elseif buyout and buyout > 0 then
-                -- unit price rounded to copper: a stack's buyout / its count
-                local unit = math.floor(buyout / math.max(1, count) + 0.5)
-                local own = Mine(owner)
-                if own == nil then nown[itemID] = (nown[itemID] or 0) + 1 end
-                local into = own and mine or agg
-                local levels = into[itemID]
-                if not levels then levels = {}; into[itemID] = levels end
-                local l = levels[unit]
-                if not l then l = { 0, 0 }; levels[unit] = l end
-                l[1], l[2] = l[1] + count, l[2] + 1
-                if not names[itemID] and type(name) == "string" and not (issecretvalue and issecretvalue(name)) then
-                    names[itemID] = name
-                end
-            end
+            if not Row(i) then late[#late + 1] = i end
             i = i + 1
         end
         ML.progress = { "Reading the full scan", i, n }
         Changed()
-        if i < n then C_Timer.After(0, Slice) else ML.progress = nil; Save() end
+        if i < n then return C_Timer.After(0, Slice) end
+        waited = #late
+        Late(0)
     end
     SetState("reading", "Reading the full scan")
     Slice()

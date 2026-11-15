@@ -5,7 +5,7 @@
 | Need | How | Limit |
 |---|---|---|
 | Scan the house on a click | XE's own full scan, `XEQoL.Auction.DumpStart()` (`C_AuctionHouse.ReplicateItems`), called inside the button click | the house allows **one full scan per 15 min** per character; between scans Refresh re-analyses the last scan and says when the next is allowed |
-| Every buyout level | `C_AuctionHouse.GetReplicateItemInfo(i)` after XE's `OnDumpDone` callback (the same list XE read; no extra query) | own auctions kept apart (`own`, sold against, never bought); the 40 cheapest levels per item kept, `cut` = first price not kept; `nown` = auctions with an unreadable seller (counted as other sellers) |
+| Every buyout level | `C_AuctionHouse.GetReplicateItemInfo(i)` after XE's `OnDumpDone` callback (the same list XE read; no extra query) | own auctions kept apart (`own`, sold against, never bought); the 40 cheapest levels per item kept, `cut` = first price not kept; `nown` = auctions with an unreadable seller (counted as other sellers); rows with `hasAllInfo` false are read again once the item's data loads (Auctionator's way, up to 5 s) |
 | A tab inside XE Auction | `XEQoL.Auction.RegisterTab{...}` (XE's extension point for other addons) | XE files untouched; without it a `/mladder` window |
 | Gold on hand | `GetMoney()` | budget = min(14 g, gold − 6 g reserve) |
 | Item facts for Live-Only | `C_Item.GetItemInfo` (vendor price, class, stack size) | nil until the client cached the item |

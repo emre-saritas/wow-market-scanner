@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.9.0
+- Full scan read fix: auctions of items whose data was not loaded yet were dropped or counted as one unit, so a click's live check showed more units and the row disappeared. Those rows are now read again once the item loads (up to 5 s); the chat says how many waited.
+
 ## 10.8.0
 - Falling prices: the target is now capped by the last 24 hours' lowest asks too, so an item whose price has dropped is no longer shown with a target from its older, higher level (it gets a realistic target or drops out).
 - WATCH rows say what to do next in the detail ("Next: ..."): skip, wait for the downtrend to end, check live, test small, or buy if gold allows.
