@@ -374,6 +374,29 @@ local function QuickNote(o, q)
     end
 end
 
+-- Items not in the list whose Quick scan price is under the scan's cheapest other-seller level (and not your own
+-- listing): units of unknown size, so never BUY from this alone - the row's click checks it live. Biggest drop first.
+local CHECK_MAX = 5
+local function QuickCandidates(items, opps, list)
+    local shown, byId, out = {}, {}, {}
+    for _, o in ipairs(list) do shown[o.id] = true end
+    for _, it in ipairs(items) do byId[it.id] = it end
+    for _, o in ipairs(opps) do
+        local it = byId[o.id]
+        local q = it and it.quick
+        local first = it and it.ladder[1] and it.ladder[1].p
+        if q and not shown[o.id] and (not first or q.p < first) then
+            local mine = false
+            for _, l in ipairs(it.own or {}) do if l.p == q.p then mine = true end end
+            -- (nobody else listed it at the full scan: a new listing, ranked after the measured drops)
+            if not mine then o.quick_drop = first and 1 - q.p / first or 0; out[#out + 1] = o end
+        end
+    end
+    table.sort(out, function(a, b) return a.quick_drop > b.quick_drop end)
+    for i = #out, CHECK_MAX + 1, -1 do out[i] = nil end
+    return out
+end
+
 ------------------------------------------------------------------------
 -- Analysis: the ladder through the engine, a slice a frame
 ------------------------------------------------------------------------
@@ -453,12 +476,15 @@ function ML.Analyze()
         end
         ML.progress = nil
         AlertNewBuys(ML.result, picked)
+        local list = E.Top(picked, others, 30)
+        local check = QuickCandidates(items, opps, list)
         ML.result = {
             at = now, mode = H and "Full" or "Live-Only", why = why, ladder_at = lad.at, auctions = lad.n, source = lad.source,
             hist_at = H and H.at or nil, hist_items = H and #items or 0, warning = lad.warning, gold = money,
             budget = cfg.budget, fee = cfg.ah_fee, spent = spent, analysed = #opps, counts = counts, rejections = rej, live = live,
             top = E.Top(picked, others, cfg.top),
-            list = E.Top(picked, others, 30),    -- the panel's "show more" (the same order, further down)
+            list = list,    -- the panel's "show more" (the same order, further down)
+            check = check,  -- cheaper since the full scan (Quick scan): click for a live check
         }
         SetState("done", nil)
     end

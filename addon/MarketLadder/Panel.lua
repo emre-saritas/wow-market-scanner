@@ -440,6 +440,7 @@ local function Build(page)
     local function Find(id)
         local res = ML.result
         for _, o in ipairs(res and res.list or {}) do if o.id == id then return o end end
+        for _, o in ipairs(res and res.check or {}) do if o.id == id then return o end end
         return nil
     end
     P.Find = Find
@@ -644,33 +645,39 @@ local function Build(page)
         local res = ML.result
         if not force and res == P.shown then
             -- (only the selection changed)
-            for _, r in ipairs(P.rows) do if r.o then r:SetState(r.o.id == P.selected and "sel" or DEC_RAIL[r.o.decision]) end end
+            for _, r in ipairs(P.rows) do if r.o then r:SetState(r.o.id == P.selected and "sel" or r.check and "warn" or DEC_RAIL[r.o.decision]) end end
             return
         end
         local fresh = res ~= P.shown
         P.shown = res
         local all = res and res.list or {}
-        local n = P.more and #all or math.min(TOP_N, #all)
+        local view, isCheck = {}, {}
+        for i = 1, P.more and #all or math.min(TOP_N, #all) do view[i] = all[i] end
+        -- (under them: items the Quick scan saw cheaper since the full scan - a click checks them live)
+        for _, o in ipairs(res and res.check or {}) do view[#view + 1] = o; isCheck[o] = true end
+        local n = #view
         -- keep the picked item; else the first row
         if fresh then
             local keep = false
-            for i = 1, n do if all[i].id == P.selected then keep = true end end
+            for i = 1, n do if view[i].id == P.selected then keep = true end end
             -- (an item you just checked live stays selected even when it left the list: the detail says so)
-            if not keep and not (ML.checks and ML.checks[P.selected]) then P.selected = all[1] and all[1].id or nil end
+            if not keep and not (ML.checks and ML.checks[P.selected]) then P.selected = view[1] and view[1].id or nil end
         end
         for i = 1, n do
-            local o, r = all[i], Row(i)
-            r.o = o
+            local o, r = view[i], Row(i)
+            r.o, r.check = o, isCheck[o]
             local f = Facts(o.id)
             r.icon:SetTexture(f and f.icon or 134400)
             r:SetQuality(f and f.q or nil)
-            r.name:SetText(o.name .. (o.live_only and Tok("faint", "  live-only") or ""))
-            for k, text in pairs(P.Cells(o)) do r.cols[k]:SetText(text) end
+            r.name:SetText(o.name .. (isCheck[o] and Tok("warning", "  cheaper now - click") or o.live_only and Tok("faint", "  live-only") or ""))
+            local cells = P.Cells(o)
+            if isCheck[o] then cells.dec = Tok("warning", "CHECK") end
+            for k, text in pairs(cells) do r.cols[k]:SetText(text) end
             r:SetStriped(i % 2 == 0)
-            r:SetState(o.id == P.selected and "sel" or DEC_RAIL[o.decision])
+            r:SetState(o.id == P.selected and "sel" or isCheck[o] and "warn" or DEC_RAIL[o.decision])
             r:Show()
         end
-        for i = n + 1, #P.rows do P.rows[i].o = nil; P.rows[i]:Hide() end
+        for i = n + 1, #P.rows do P.rows[i].o, P.rows[i].check = nil, nil; P.rows[i]:Hide() end
         P.list:SetContentHeight(math.max(1, n) * ROW_H)
 
         -- the line above the table

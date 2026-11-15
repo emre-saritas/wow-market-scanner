@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.13.0
+- After a Quick scan, up to 5 items listed cheaper than the full scan saw (not your own listings, not already in the list) appear under the opportunities as CHECK rows, biggest drop first. The Quick scan knows only their lowest price, not how many: click the row for a live check, and if the plan holds it becomes BUY.
+
 ## 10.12.0
 - A Quick scan button beside Refresh (XE's own, any time, no 15 min wait). When it ends the tab is analysed at once: levels bought since the full scan drop out, a cheaper new listing is noted - click that row for a live check.
 - Trade plan: "Buy up to (max unit price)" instead of "Unit buy price (max)", plus the average unit cost you actually pay.
