@@ -1,5 +1,9 @@
 # Changelog
 
+## 10.6.0
+- A guild member's full scan now updates your Opportunities tab within minutes (Fletch Market 0.8): the best sellers' ladders come with it, so its items can be BUY without a scan of your own.
+- Item pages you open in XE Buy are told by Fletch Market itself now; the 1-second extra check is gone.
+
 ## 10.5.0
 - Guild updates always reach the Opportunities tab: a failed or refused Refresh (house closed, 15-min wait) no longer stops it from updating when Fletch Market brings new prices or item pages.
 - Item pages you open in XE Buy update the tab too, a second later.

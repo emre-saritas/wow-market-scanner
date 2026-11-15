@@ -455,22 +455,18 @@ function ML.Check(id)
     return true
 end
 
-local Recheck  -- (below, with the hooks)
-local pageQueued = false
+-- (a page opened elsewhere, e.g. XE Buy: Fletch Market 0.8+ stores it as your live ladder and fires OnUpdate)
 local chk = CreateFrame("Frame")
 for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED" }) do
     pcall(chk.RegisterEvent, chk, e)
 end
 chk:SetScript("OnEvent", function(_, event, arg)
-    local id = event:find("^COMMODITY") and Num(arg) or (type(arg) == "table" and Num(arg.itemID)) or nil
-    if not id then return end
-    local c = ML.checks[id]
-    if c and c.state == "searching" then return Answered(id, event:find("^COMMODITY") and nil or arg, event:find("^COMMODITY") and "commodity" or "item") end
-    -- a page opened elsewhere (XE Buy): Fletch Market stores it as your live ladder but tells no listener, so look
-    -- again a moment later (one re-analysis for a burst of pages)
-    if pageQueued or not ML.result then return end
-    pageQueued = true
-    C_Timer.After(1, function() pageQueued = false; Recheck() end)
+    if event:find("^COMMODITY") then
+        local id = Num(arg)
+        if id then Answered(id, nil, "commodity") end
+    elseif type(arg) == "table" and Num(arg.itemID) then
+        Answered(arg.itemID, arg, "item")
+    end
 end)
 
 ------------------------------------------------------------------------
@@ -511,7 +507,7 @@ local function AutoAnalyze()
 end
 
 -- (any state but busy: a "failed" Refresh message must not block the guild's updates)
-Recheck = function()
+local function Recheck()
     if not ML.result then return AutoAnalyze() end
     if not Busy() then ML.Analyze() end
 end

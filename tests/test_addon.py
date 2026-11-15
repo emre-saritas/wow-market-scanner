@@ -433,11 +433,14 @@ def test_fletch_updates_reach_the_tab_after_a_failed_refresh():
     r = ml.result
     assert ml.state == "done" and r.live.pages == 1 and r.live.at == TS - 60
     assert rows(r.list)[0].live_from == "Ali-Realm"
-    # a page you opened in XE Buy (no check of ours): Fletch stores it silently, we look again a moment later
-    lua.execute('LIVE.from, LIVE.seen = "you", NOW - 10')
-    lua.eval("fire")("COMMODITY_SEARCH_RESULTS_UPDATED", 1)
+    # a guild member's full scan (Fletch 0.8: first 15 price points, cut = the first price not sent)
+    lua.execute('LIVE = { source = "live", from = "Veli-Realm", seen = NOW - 30, complete = false, cut = 600,'
+                ' ladder = { { price = 500, units = 20, listings = 4, own = 0 } } }')
+    g.LISTENER()
     lua.eval("flush")()
-    assert ml.result.live.at == TS - 10 and rows(ml.result.list)[0].live_from == "you"
+    o = rows(ml.result.list)[0]
+    assert o.live_from == "Veli-Realm" and o.ladder_at == TS - 30
+    assert "ladder_truncated" in list(o.rejections.values()) and o.decision != "BUY"  # target past the cut
 
 
 def test_refresh_live_only_and_gold_cap():
