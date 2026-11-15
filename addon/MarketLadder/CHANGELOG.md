@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.20.0
+- The progress bar under the status line is gone: the line itself still says what is running and how far (e.g. Analysing 12 / 40), without a bar flashing on every live check.
+
 ## 10.19.0
 - Live tab: every 15 s only the rows on the page you see (about 5) are checked live, as a row click does, instead of a whole-house Quick scan in a loop. Far fewer searches, and each checked item gets its full price ladder, not only its lowest price. XE's Quick scan is back to its own button.
 

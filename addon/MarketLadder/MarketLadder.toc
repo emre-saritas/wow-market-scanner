@@ -1,7 +1,7 @@
 ## Interface: 16001
 ## Title: Market Ladder
 ## Notes: Opportunities tab in XE Auction: Refresh runs XE's full scan, keeps every buyout level and ranks the top 5 flips on live prices (Blackwater history from History.lua). Never buys or posts; it sends no query of its own.
-## Version: 10.19.0
+## Version: 10.20.0
 ## Dependencies: XE, XE_Economy
 ## OptionalDeps: FletchMarket
 ## SavedVariables: MarketLadderDB

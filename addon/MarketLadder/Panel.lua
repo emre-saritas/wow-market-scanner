@@ -1,7 +1,7 @@
 -- Market Ladder: the Opportunities tab inside XE Auction (XE's A.RegisterTab: a tab of our own beside XE's, XE's
 -- files untouched), drawn with XE's own UI kit (NS.UI: its themes, rows, captions, scroll, money) so it reads as
 -- part of XE. Three parts, top to bottom:
---   Market status: realm, scan / history age, analysed, gold, BUY count, the Refresh button, a progress bar
+--   Market status: realm, scan / history age, analysed, gold, BUY count, the Refresh button, a progress line
 --   Opportunities: pages of 5 (more when the detail is folded), caption click sorts, right-click filters. Wide: every column. Narrow (XE's 520 window, a small
 --     UI Scale): Buy, Target and ROI leave the table for the detail, so the item name stays readable.
 --   Detail: the verdict line, Trade plan | Market analysis, then the engine's own reasons, risks and missing data
@@ -239,16 +239,12 @@ local function Build(page)
     P.msg:SetPoint("RIGHT", page, "RIGHT", -M.pad, 0)
     P.msg:SetJustifyH("LEFT")
     P.msg:SetWordWrap(false)
-    P.bar = UI.Bar(page, "accent", 3)
-    P.bar:SetPoint("TOPLEFT", P.msg, "BOTTOMLEFT", 0, -3)
-    P.bar:SetPoint("RIGHT", page, "RIGHT", -M.pad, 0)
-    P.bar:Hide()
 
     ------------------------------------------------------------------
     -- Opportunities
     ------------------------------------------------------------------
     local band = CreateFrame("Frame", nil, page)
-    band:SetPoint("TOPLEFT", P.bar, "BOTTOMLEFT", -M.pad, -6)
+    band:SetPoint("TOPLEFT", P.msg, "BOTTOMLEFT", -M.pad, -6)
     band:SetPoint("RIGHT", page, "RIGHT", 0, 0)
     band:SetHeight(20)
     P.banner = UI.Text(band, "body", "textHi")
@@ -660,16 +656,12 @@ local function Build(page)
 
         -- the message line: what is happening, else what to know about these results
         local msg, tok = nil, "dim"
-        local prog
         if ML.state == "scanning" then
             msg = "Scanning the auction house - " .. ((A.DumpText and A.DumpText()) or "waiting for the house")
-            if A.ScanProgress then local d, n = A.ScanProgress(); if d then prog = { d, n } end end
         elseif ML.progress then
             msg = string.format("%s %d / %d", ML.progress[1], ML.progress[2], ML.progress[3])
-            prog = { ML.progress[2], ML.progress[3] }
         elseif ML.auto then
             msg = string.format(ML.auto.live and "Live: checking this page's rows %d / %d" or "Quick scan found cheaper listings - checking them live %d / %d", ML.auto.i, ML.auto.n)
-            prog = { ML.auto.i, ML.auto.n }
         elseif ML.state == "failed" then
             msg, tok = (ML.status or "The scan failed.") .. (res and "  Showing the results from " .. Clock(res.ladder_at) .. "." or ""), "danger"
         elseif ML.waitNote then
@@ -692,8 +684,6 @@ local function Build(page)
         if busy and res then msg = msg .. "   " .. Tok("faint", "(results below are from " .. Clock(res.ladder_at) .. ")") end
         P.msg:SetText(msg)
         UI.SetTextColor(P.msg, tok)
-        P.bar:SetShown(prog ~= nil)
-        if prog then P.bar:Set(prog[1], prog[2]) end
     end
 
     -- one row's cells as shown (the tests read them)
