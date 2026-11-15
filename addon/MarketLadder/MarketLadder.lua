@@ -487,6 +487,14 @@ function ML.Analyze()
             check = check,  -- cheaper since the full scan (Quick scan): click for a live check
         }
         SetState("done", nil)
+        -- (a Quick scan just ended: its cheaper items are checked live one by one, no click each)
+        if ML.autoAfter and #check > 0 then
+            ML.autoAfter = nil
+            local ids = {}
+            for _, o in ipairs(check) do ids[#ids + 1] = o.id end
+            ML.AutoCheck(ids)
+        end
+        ML.autoAfter = nil
     end
     SetState("analysing", "Analysing")
     Slice()
@@ -582,6 +590,38 @@ function ML.Check(id)
     return true
 end
 
+-- Quick scan's CHECK items, live-checked one at a time (the house answers one search at a time). Not on a client
+-- that XE found wants a click per search; the first unanswered one stops it: the rows stay to click.
+-- ML.auto = { i, n } while it runs
+local function NeedsClick()
+    local A = XE()
+    local ok, d = pcall(A and A.DB or error)
+    return ok and type(d) == "table" and d.scanClick and true or false
+end
+function ML.AutoCheck(ids)
+    if ML.auto or NeedsClick() then return end
+    ML.auto = { i = 0, n = #ids }
+    local function Next()
+        local id = table.remove(ids, 1)
+        if not id then ML.auto = nil; return Changed() end
+        ML.auto.i = ML.auto.i + 1
+        if not ML.Check(id) then ML.auto = nil; return Changed() end
+        local c = ML.checks[id]
+        local function Wait()
+            if c.state == "searching" then return C_Timer.After(0.5, Wait) end
+            if c.state == "failed" then
+                ML.auto = nil
+                Say("the house did not answer an automatic search - click the CHECK rows to check them")
+                return Changed()
+            end
+            C_Timer.After(0.5, Next)
+        end
+        C_Timer.After(0.5, Wait)
+    end
+    Changed()
+    Next()
+end
+
 -- (a page opened elsewhere, e.g. XE Buy: Fletch Market 0.8+ stores it as your live ladder and fires OnUpdate)
 local chk = CreateFrame("Frame")
 for _, e in ipairs({ "COMMODITY_SEARCH_RESULTS_UPDATED", "COMMODITY_SEARCH_RESULTS_ADDED", "ITEM_SEARCH_RESULTS_UPDATED", "ITEM_SEARCH_RESULTS_ADDED",
@@ -668,6 +708,7 @@ local function Hook(_, event)
     local wasScan = A.OnScanDone
     A.OnScanDone = function(...)
         if wasScan then wasScan(...) end
+        ML.autoAfter = true
         Recheck(true)  -- (the player asked for it: at once, not after the background gap)
     end
     local was = A.OnDumpDone

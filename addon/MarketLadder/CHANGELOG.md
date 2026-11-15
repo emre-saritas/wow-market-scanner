@@ -1,5 +1,8 @@
 # Changelog
 
+## 10.14.0
+- No click per CHECK row: when a Quick scan ends, its cheaper items are checked live one after another by themselves (the status line counts them). If the house does not answer an automatic search, it stops and says so - the CHECK rows stay to click. On a client where XE found the house wants a click per search, nothing runs by itself.
+
 ## 10.13.0
 - After a Quick scan, up to 5 items listed cheaper than the full scan saw (not your own listings, not already in the list) appear under the opportunities as CHECK rows, biggest drop first. The Quick scan knows only their lowest price, not how many: click the row for a live check, and if the plan holds it becomes BUY.
 

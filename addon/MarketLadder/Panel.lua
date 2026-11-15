@@ -596,6 +596,9 @@ local function Build(page)
         elseif ML.progress then
             msg = string.format("%s %d / %d", ML.progress[1], ML.progress[2], ML.progress[3])
             prog = { ML.progress[2], ML.progress[3] }
+        elseif ML.auto then
+            msg = string.format("Quick scan found cheaper listings - checking them live %d / %d", ML.auto.i, ML.auto.n)
+            prog = { ML.auto.i, ML.auto.n }
         elseif ML.state == "failed" then
             msg, tok = (ML.status or "The scan failed.") .. (res and "  Showing the results from " .. Clock(res.ladder_at) .. "." or ""), "danger"
         elseif ML.waitNote then
